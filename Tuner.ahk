@@ -32,9 +32,17 @@ global TunerProf  := ""
 global TunerDirty := Map()
 global TunerBusy  := false   ; suppress events while repopulating controls
 
+global TunerTab   := ""      ; the Tab3 control
+global SettingsTab := 1      ; which tab is showing - survives a rebuild
+global TunerPos   := ""      ; where the window was, so a rebuild does not jump
+
 ; ---------------------------------------------------------------------------
-ShowTuner() {
-    global TunerGui, TunerProf
+ShowTuner() => ShowSettings(1)
+
+; tab: 1 Profiles, 2 Monitors, 3 Automation, 4 Hotkeys
+ShowSettings(tab := 1) {
+    global TunerGui, TunerProf, SettingsTab
+    SettingsTab := tab
 
     ; Rebuilt on every open: which screens are plugged in changes between
     ; opens (home, work, the sofa).
@@ -48,7 +56,7 @@ ShowTuner() {
         TunerLoadProfile(TunerProf)
 
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
 
     ; Then settle the sliders on what the screens really show. A DDC read is
     ; 50-150 ms per value, so the window appears first and catches up.
@@ -207,13 +215,22 @@ TunerReadInternal() {
 }
 
 ; ---------------------------------------------------------------------------
-;  The window. Rebuilt from scratch when the soft-dim rows are toggled - two
-;  fixed layouts is far less code than reflowing one.
+;  The Settings window: Profiles (the tuner), Monitors, Automation, Hotkeys.
+;  Rebuilt from scratch when the soft-dim rows are toggled or the catalog
+;  changes - a few fixed layouts is far less code than reflowing one. The
+;  tab and the window position are carried across a rebuild.
 ; ---------------------------------------------------------------------------
 TunerBuild() {
-    global TunerGui, TunerRows, TunerDdl, TunerHint
+    global TunerGui, TunerRows, TunerDdl, TunerHint, TunerTab, SettingsTab, TunerPos
 
     if (TunerGui) {
+        try {
+            if DllCall("IsWindowVisible", "ptr", TunerGui.Hwnd) {
+                TunerGui.GetPos(&px, &py)
+                TunerPos := "x" px " y" py
+            }
+        }
+        try SettingsTab := TunerTab.Value
         try TunerGui.Destroy()
         TunerGui := ""
     }
@@ -223,18 +240,23 @@ TunerBuild() {
     LBL  := 78           ; label column
     SLD  := 288          ; slider column
     VAL  := 120          ; readout column - room for "(saved 45)"
-    xLbl := 22
+    X0   := 26           ; left edge inside the tab
+    xLbl := X0 + 10
     xSld := xLbl + LBL
     xVal := xSld + SLD + 8
 
-    g := Gui("-MaximizeBox", "MonitorControls - Tune profile")
+    g := Gui("-MaximizeBox", "MonitorControls - Settings")
     g.SetFont("s9", "Segoe UI")
     g.MarginX := 12
     g.MarginY := 12
     TunerGui := g
 
+    TunerTab := g.Add("Tab3", "xm ym", ["Profiles", "Monitors", "Automation", "Hotkeys"])
+    TunerTab.OnEvent("Change", TunerTabChanged)
+    TunerTab.UseTab(1)
+
     ; --- header ------------------------------------------------------------
-    g.Add("Text", "xm ym w46 h23 +0x200", "Profile")
+    g.Add("Text", "x" X0 " y+14 w46 h23 +0x200", "Profile")
     TunerDdl := g.Add("DropDownList", "x+4 yp w150 h300", Profiles)
     TunerSelectProfile(TunerProf)
     TunerDdl.OnEvent("Change", (*) => TunerPickProfile())
@@ -244,13 +266,14 @@ TunerBuild() {
 
     ; Three lines: where the edits go, what "(saved n)" means, and which
     ; plugged-in screens this profile does not cover yet.
-    TunerHint := g.Add("Text", "xm y+8 w" W " h46 cGray", "")
+    TunerHint := g.Add("Text", "x" X0 " y+8 w" W " h46 cGray", "")
     TunerSetHint()
 
     ; --- one block per attached monitor ------------------------------------
     ; A monitor that is not plugged in has nothing to preview on, and its
     ; stored values are left exactly as they are when this profile is saved.
     away := []
+    hdrDevs := HdrDevices()
     for i, m in Mons {
         v := TunerVals[i]
         if !v.attached {
@@ -259,9 +282,12 @@ TunerBuild() {
         }
         row := {}
 
+        ; Gamma ramps do nothing on a screen in HDR - say so where the soft
+        ; dim sliders are, rather than leave them silently dead.
+        hdr := ArrayHas(hdrDevs, m.dev) ? "   -  HDR is on: soft dim has no effect here" : ""
         g.SetFont("s9 bold")
-        row.inc := g.Add("Checkbox", "xm y+10 w" W " h20"
-                       , m.name "    " m.label (m.type = "Internal" ? "   (built-in)" : ""))
+        row.inc := g.Add("Checkbox", "x" X0 " y+10 w" W " h20"
+                       , m.name "    " m.label (m.type = "Internal" ? "   (built-in)" : "") hdr)
         row.inc.Value := v.include
         row.inc.OnEvent("Click", TunerToggleInclude.Bind(i))
         g.SetFont("s9 norm")
@@ -320,13 +346,13 @@ TunerBuild() {
 
         TunerRows[i] := row
         TunerEnableRow(i)
-        g.Add("Text", "xm y+10 w" W " h1 +0x10")     ; separator
+        g.Add("Text", "x" X0 " y+10 w" W " h1 +0x10")     ; separator
     }
     if away.Length
-        g.Add("Text", "xm y+8 w" W " cGray", "Not connected, kept as saved: " Join(away, ", "))
+        g.Add("Text", "x" X0 " y+8 w" W " cGray", "Not connected, kept as saved: " Join(away, ", "))
 
     ; --- footer ------------------------------------------------------------
-    cLive := g.Add("Checkbox", "xm y+10 h20", "Live preview")
+    cLive := g.Add("Checkbox", "x" X0 " y+10 h20", "Live preview")
     cLive.Value := TunerLive
     cLive.OnEvent("Click", TunerSetLive)
 
@@ -342,13 +368,34 @@ TunerBuild() {
     cExtra.Value := TunerExtra
     cExtra.OnEvent("Click", TunerSetExtraRows)
 
-    g.Add("Button", "xm y+12 w96 h26", "Apply now").OnEvent("Click", (*) => TunerApplyAll())
+    g.Add("Button", "x" X0 " y+12 w96 h26", "Apply now").OnEvent("Click", (*) => TunerApplyAll())
     g.Add("Button", "x+6 yp w120 h26 Default", "Save").OnEvent("Click", (*) => TunerSave(TunerProf))
     g.Add("Button", "x+6 yp w110 h26", "Save as new...").OnEvent("Click", (*) => TunerSaveAs())
-    g.Add("Button", "x+6 yp w56 h26", "Close").OnEvent("Click", (*) => TunerGui.Hide())
+
+    ; --- the other tabs live in Settings.ahk ---------------------------------
+    TunerTab.UseTab(2)
+    SettingsMonitorsTab(g, X0, W)
+    TunerTab.UseTab(3)
+    SettingsAutoTab(g, X0, W)
+    TunerTab.UseTab(4)
+    SettingsHotkeysTab(g, X0, W)
+    TunerTab.UseTab()
+
+    g.Add("Button", "xm y+10 w72 h26", "Close").OnEvent("Click", (*) => TunerGui.Hide())
+    TunerTab.Choose(SettingsTab)
 
     g.OnEvent("Close",  (*) => TunerGui.Hide())
     g.OnEvent("Escape", (*) => TunerGui.Hide())
+}
+
+TunerTabChanged(*) {
+    global SettingsTab := TunerTab.Value
+}
+
+; Show at the last position, so a rebuild (ticking "GPU soft dim", renaming a
+; monitor) does not make the window jump back to the middle of the screen.
+TunerShowWin() {
+    TunerGui.Show(TunerPos)
 }
 
 TunerF2(sliderUnits) => Format("{:.2f}", sliderUnits / 100.0)
@@ -393,13 +440,13 @@ TunerSetLink(ctrl, *) {
 TunerSetSoftRows(ctrl, *) {
     global TunerSoft := ctrl.Value
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
 }
 
 TunerSetExtraRows(ctrl, *) {
     global TunerExtra := ctrl.Value
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
 }
 
 ; The preset dropdown lists labels, but the profile stores the VCP value, so

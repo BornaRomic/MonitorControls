@@ -4,7 +4,8 @@
     a ready-to-use config.ini for the rest of the toolkit.
 
 .DESCRIPTION
-    Run this first (or via 1-Detect.bat). It will:
+    MonitorControls.ahk runs this by itself on its first start, when there is
+    no config.ini yet. You can also run it by hand. It will:
       1. Locate ControlMyMonitor.exe.
       2. Enumerate all monitors and their DDC/CI (VCP) capabilities.
       3. Detect the built-in laptop panel, which uses WMI rather than DDC/CI.
@@ -605,12 +606,10 @@ Set-Content -LiteralPath $target -Value $final -Encoding UTF8
 Write-Good ("Wrote: {0}" -f $target)
 
 Write-Head '=== Next steps ==='
-Write-Info '1. Open config.ini and fill in the InputPC / InputLaptop values for each'
-Write-Info '   external monitor, using the value lists in the comments.'
-Write-Info '2. Tweak the [Profile.Day] / [Profile.Night] / [Profile.Movie] numbers.'
-Write-Info '3. Test without hotkeys:'
-Write-Info '      .\Set-Profile.ps1 -Name Night'
-Write-Info '      .\Set-Profile.ps1 -List'
-Write-Info '4. Install AutoHotkey v2, then double-click MonitorControls.ahk.'
+Write-Info '1. Start MonitorControls.ahk (AutoHotkey v2). Its Settings window opens on'
+Write-Info '   the Monitors tab: rename the screens, then tune the profiles.'
+Write-Info '2. For input switching, fill in InputPC / InputLaptop in config.ini using'
+Write-Info '   the value lists in the comments.'
+Write-Info '3. Test without hotkeys:  .\Set-Profile.ps1 -List'
 Write-Info ''
 Write-Info ("Raw reports for reference: {0}" -f $OutDir)

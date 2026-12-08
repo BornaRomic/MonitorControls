@@ -306,3 +306,45 @@ BuildGammaRampCached(bright, gamma, warmth) {
     }
     return ramp
 }
+
+; ---------------------------------------------------------------------------
+;  Which screens Windows is driving in HDR ("advanced colour").
+;
+;  Windows ignores SetDeviceGammaRamp on an HDR display - no error, the call
+;  even reports success - so soft dim, focus dim and idle dim all silently do
+;  nothing there. Asked through the DisplayConfig API so the UI can say so.
+;
+;  DISPLAYCONFIG_PATH_INFO is 72 bytes: sourceInfo (adapter LUID @0, id @8)
+;  then targetInfo (adapter LUID @20, id @28). Device-info requests share a
+;  20-byte header: type, size, adapter LUID, id.
+; ---------------------------------------------------------------------------
+HdrDevices() {
+    out := []
+    np := 0, nm := 0
+    if DllCall("GetDisplayConfigBufferSizes", "uint", 2, "uint*", &np, "uint*", &nm)   ; QDC_ONLY_ACTIVE_PATHS
+        return out
+    paths := Buffer(np * 72, 0), modes := Buffer(nm * 64, 0)
+    if DllCall("QueryDisplayConfig", "uint", 2, "uint*", &np, "ptr", paths, "uint*", &nm, "ptr", modes, "ptr", 0)
+        return out
+    loop np {
+        p := paths.Ptr + (A_Index - 1) * 72
+
+        ; DISPLAYCONFIG_SOURCE_DEVICE_NAME -> \.\DISPLAYn
+        sn := Buffer(84, 0)
+        NumPut("int", 1, sn, 0), NumPut("uint", 84, sn, 4)
+        NumPut("int64", NumGet(p, 0, "int64"), sn, 8), NumPut("uint", NumGet(p, 8, "uint"), sn, 16)
+        if DllCall("DisplayConfigGetDeviceInfo", "ptr", sn)
+            continue
+        dev := StrGet(sn.Ptr + 20, 32, "UTF-16")
+
+        ; DISPLAYCONFIG_GET_ADVANCED_COLOR_INFO: bit 0 supported, bit 1 enabled
+        ac := Buffer(32, 0)
+        NumPut("int", 9, ac, 0), NumPut("uint", 32, ac, 4)
+        NumPut("int64", NumGet(p, 20, "int64"), ac, 8), NumPut("uint", NumGet(p, 28, "uint"), ac, 16)
+        if DllCall("DisplayConfigGetDeviceInfo", "ptr", ac)
+            continue
+        if (NumGet(ac, 20, "uint") & 2)
+            out.Push(dev)
+    }
+    return out
+}

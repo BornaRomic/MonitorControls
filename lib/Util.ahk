@@ -214,3 +214,35 @@ UniqueName(want, taken) {
         n++
     return want n
 }
+
+; Take a catalog monitor out of config.ini: its [Monitor.<name>] section, its
+; entry in Names= and RotateTarget=, and its key in every profile section.
+; Everything else - comments included - is left exactly as it was.
+CfgRemoveMonitor(text, name) {
+    out := []
+    sec := ""
+    skipping := false
+    for line in StrSplit(text, "`n") {
+        t := Trim(line, " `t`r")
+        if RegExMatch(t, "^\[(.+)\]$", &m) {
+            sec := m[1]
+            skipping := (sec = "Monitor." name)
+            if skipping
+                continue
+        } else if skipping {
+            ; The section's own lines go; a comment banner that introduces the
+            ; NEXT section (it starts with "; ===" or "; ---") is kept.
+            if !RegExMatch(t, "^;\s*[=-]{10,}")
+                continue
+            skipping := false
+        } else if ((sec = "Monitors" && RegExMatch(t, "i)^Names\s*="))
+                || (sec = "Options"  && RegExMatch(t, "i)^RotateTarget\s*="))) {
+            line := CfgListReplace(line, name, "")
+        } else if (RegExMatch(sec, "i)^(Profile|Soft|Preset)\.")
+                && RegExMatch(t, "i)^\Q" name "\E\s*=")) {
+            continue
+        }
+        out.Push(line)
+    }
+    return Join(out, "`n")
+}

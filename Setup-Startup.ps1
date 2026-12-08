@@ -32,6 +32,10 @@
 .PARAMETER Remove
     Delete the task.
 
+.PARAMETER NoStart
+    Register the task but do not start it now - what the Settings window's
+    "Start when I sign in" box uses, since the app is already running.
+
 .PARAMETER AhkPath
     Full path to AutoHotkey64.exe, if auto-detection fails.
 
@@ -47,6 +51,7 @@ param(
     [switch]$Elevated,
     [int]$DelaySeconds = 15,
     [switch]$Remove,
+    [switch]$NoStart,
     [string]$AhkPath,
     [string]$TaskName = 'MonitorControls Hotkeys'
 )
@@ -193,6 +198,8 @@ Write-Info ("  Trigger        : At log on of {0}\{1}, delayed {2}s" -f $env:USER
 Write-Info ("  Run level      : {0}" -f $(if ($Elevated) { 'Highest (works over admin windows)' } else { 'Normal' }))
 
 # ---------------------------------------------------------------------------
+if ($NoStart) { exit 0 }
+
 Write-Head '=== 4. Testing it now ==='
 try {
     Start-ScheduledTask -TaskName $TaskName

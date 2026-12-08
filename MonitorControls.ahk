@@ -45,6 +45,7 @@ SetWorkingDir A_ScriptDir
 #Include Auto.ahk
 #Include Tuner.ahk
 #Include Catalog.ahk
+#Include Settings.ahk
 
 global CfgFile := ""
 global CMM := ""
@@ -59,6 +60,7 @@ global CurProfile := ""
 ; from FocusDim / IdleAfter, which are 0 while the feature is off.
 global FocusDimSaved := 0.45
 global IdleAfterSaved := 300
+global FirstRun := false
 
 LoadConfig()
 DimInit()
@@ -66,8 +68,12 @@ BuildTray()
 BuildHotkeys()
 AutoStart()
 WatchDisplays()
-; A moment after start, ask about any screen the catalog does not know.
-SetTimer(CheckNewMonitors, -2500)
+; A moment after start, ask about any screen the catalog does not know -
+; or, on the very first run, show what detection found.
+if FirstRun
+    SetTimer(() => ShowSettings(2), -1500)
+else
+    SetTimer(CheckNewMonitors, -2500)
 
 ; The gamma ramps live in the graphics driver, not in this process - exiting
 ; without putting them back would leave the desktop dimmed with nothing left
@@ -92,11 +98,20 @@ LoadConfig() {
     if !FileExist(CfgFile)
         CfgFile := A_ScriptDir "\config.ini"
 
+    ; First run: nothing to read yet, so look at the screens and write one.
+    ; Detection asks every display what it supports over DDC/CI, which takes
+    ; a few seconds per monitor - the console shows it working.
     if !FileExist(CfgFile) {
-        MsgBox "No config file found next to this script.`n`nLooked for:`n"
-             . "    config." A_ComputerName ".ini`n"
-             . "    config.ini`n`nRun 1-Detect.bat first.", "MonitorControls", "Iconx"
-        ExitApp
+        if (MsgBox("There is no config.ini yet.`n`nLook at the screens plugged in now and write one?"
+                 . "`n(A console window shows what is found; it closes by itself.)"
+                 , "MonitorControls - first run", "OKCancel Iconi") != "OK")
+            ExitApp
+        RunWait('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' A_ScriptDir '\Detect-Monitors.ps1"', A_ScriptDir)
+        if !FileExist(CfgFile) {
+            MsgBox "Detection did not write a config.ini.`n`nRun Detect-Monitors.ps1 from a PowerShell window to see why.", "MonitorControls", "Iconx"
+            ExitApp
+        }
+        FirstRun := true
     }
 
     CMM := Clean(IniRead(CfgFile, "Paths", "ControlMyMonitor", ""))
@@ -245,10 +260,16 @@ ReloadConfigLive() {
 
 UpdateTrayTip() {
     tip := "MonitorControls - " (CurProfile != "" ? CurProfile : "no profile yet")
+    hdr := HdrDevices()
     for k, d in Dim {
         desc := DimDescribe(k)
-        if (desc != "normal")
-            tip .= "`n" DimName(k) " " desc
+        if (desc = "normal")
+            continue
+        ; Asked to dim a screen Windows will not dim: say so rather than show a
+        ; percentage that is not on the screen.
+        if ArrayHas(hdr, d.dev)
+            desc := "not dimmed - HDR is on"
+        tip .= "`n" DimName(k) " " desc
     }
     ; Windows cuts a tray tooltip at 127 characters.
     A_IconTip := SubStr(tip, 1, 127)
@@ -395,7 +416,8 @@ BuildTray() {
     if ClampSeen
         T.Add("Allow deeper dimming... (admin)", (*) => EnableDeepDim())
     T.Add()
-    T.Add("Tune profile...`tCtrl+Alt+T", (*) => ShowTuner())
+    T.Add("Settings...`tCtrl+Alt+T",     (*) => ShowSettings(1))
+    T.Add("Monitors...",                 (*) => ShowSettings(2))
     T.Add("Show current values",         (*) => ShowStatus())
     T.Add("Edit config.ini",             (*) => Run('notepad.exe "' . CfgFile . '"'))
     T.Add("Open ControlMyMonitor",       (*) => Run('"' . CMM . '"'))
@@ -487,7 +509,7 @@ BuildHotkeys() {
     Hotkey("^!+Up",   (*) => Nudge(NudgeStep, true))
     Hotkey("^!+Down", (*) => Nudge(-NudgeStep, true))
     Hotkey("^!f",     (*) => ToggleFocusDim())
-    Hotkey("^!t",     (*) => ShowTuner())
+    Hotkey("^!t",     (*) => ShowSettings(1))
     Hotkey("^!m",     (*) => Run('"' . CMM . '"'))
     Hotkey("^!r",     (*) => Reload())
 }

@@ -284,29 +284,34 @@ GammaLimit() {
 ;  (Setup-Startup.ps1 explains why not a .bat or the Startup folder).
 ;  "Launch MonitorControls" is the name an older, hand-made task used.
 ; ---------------------------------------------------------------------------
+; Which sign-in task exists, and anything wrong with it. "Launch
+; MonitorControls" is an older hand-made task that ran Start-Hotkeys.bat; it is
+; reported whether or not the proper task exists, since both would run.
 LogonTaskState() {
-    st := { on: false, note: "", name: "" }
+    st := { on: false, note: "" }
+    for name in ["MonitorControls Hotkeys", "Launch MonitorControls"] {
+        if !(t := LogonTaskGet(name))
+            continue
+        path := ""
+        try path := t.Definition.Actions.Item(1).Path
+        if (path != "" && !FileExist(Trim(path, '"'))) {
+            st.note := "The sign-in task '" name "' runs " path ", which no longer exists. "
+                     . (st.on ? "Untick and tick the box to remove it."
+                              : "Tick the box to replace it with one that starts this app.")
+            continue
+        }
+        st.on := true
+    }
+    return st
+}
+
+LogonTaskGet(name) {
     try {
         svc := ComObject("Schedule.Service")
         svc.Connect()
-        root := svc.GetFolder("\")
-        for name in ["MonitorControls Hotkeys", "Launch MonitorControls"] {
-            try t := root.GetTask(name)
-            catch
-                continue
-            st.name := name
-            path := ""
-            try path := t.Definition.Actions.Item(1).Path
-            if (path != "" && !FileExist(Trim(path, '"'))) {
-                st.note := "The sign-in task '" name "' runs " path ", which no longer exists. "
-                         . "Tick the box to replace it with one that starts this app."
-                return st
-            }
-            st.on := true
-            return st
-        }
+        return svc.GetFolder("\").GetTask(name)
     }
-    return st
+    return 0
 }
 
 SetLogonTask(on) {
@@ -318,22 +323,31 @@ SetLogonTask(on) {
             return
         }
         ; The old hand-made task would start a second copy (or nothing).
-        LogonTaskDelete("Launch MonitorControls")
-        Flash("MonitorControls will start when you sign in")
+        ok := LogonTaskDelete("Launch MonitorControls")
+        Flash(ok ? "MonitorControls will start when you sign in"
+                 : "Registered - but the old task 'Launch MonitorControls' is still there")
     } else {
-        LogonTaskDelete("MonitorControls Hotkeys")
-        LogonTaskDelete("Launch MonitorControls")
-        Flash("MonitorControls will no longer start at sign-in")
+        ok := LogonTaskDelete("MonitorControls Hotkeys") && LogonTaskDelete("Launch MonitorControls")
+        Flash(ok ? "MonitorControls will no longer start at sign-in"
+                 : "A sign-in task could not be removed")
     }
     SettingsRefresh()
 }
 
+; Deletes a task; true once it is gone. A task registered from an elevated
+; window (4-Startup-Task.bat run as administrator) can only be deleted from
+; one, so on "access denied" this asks Windows for elevation - a UAC prompt.
 LogonTaskDelete(name) {
+    if !LogonTaskGet(name)
+        return true
     try {
         svc := ComObject("Schedule.Service")
         svc.Connect()
         svc.GetFolder("\").DeleteTask(name, 0)
+        return true
     }
+    try RunWait('*RunAs schtasks.exe /Delete /TN "' name '" /F', , "Hide")
+    return !LogonTaskGet(name)
 }
 
 ; ===========================================================================

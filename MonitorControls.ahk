@@ -44,6 +44,8 @@ SetWorkingDir A_ScriptDir
 #Include Dimmer.ahk
 #Include Auto.ahk
 #Include Tuner.ahk
+#Include Catalog.ahk
+#Include Settings.ahk
 
 global CfgFile := ""
 global CMM := ""
@@ -54,12 +56,24 @@ global NudgeStep := 10
 global SwitchDelay := 250
 global RotateTarget := "Right"
 global CurProfile := ""
+; The level focus dim / idle dim come back at when toggled on - kept apart
+; from FocusDim / IdleAfter, which are 0 while the feature is off.
+global FocusDimSaved := 0.45
+global IdleAfterSaved := 300
+global FirstRun := false
 
 LoadConfig()
 DimInit()
 BuildTray()
 BuildHotkeys()
 AutoStart()
+WatchDisplays()
+; A moment after start, ask about any screen the catalog does not know -
+; or, on the very first run, show what detection found.
+if FirstRun
+    SetTimer(() => ShowSettings(2), -1500)
+else
+    SetTimer(CheckNewMonitors, -2500)
 
 ; The gamma ramps live in the graphics driver, not in this process - exiting
 ; without putting them back would leave the desktop dimmed with nothing left
@@ -84,11 +98,20 @@ LoadConfig() {
     if !FileExist(CfgFile)
         CfgFile := A_ScriptDir "\config.ini"
 
+    ; First run: nothing to read yet, so look at the screens and write one.
+    ; Detection asks every display what it supports over DDC/CI, which takes
+    ; a few seconds per monitor - the console shows it working.
     if !FileExist(CfgFile) {
-        MsgBox "No config file found next to this script.`n`nLooked for:`n"
-             . "    config." A_ComputerName ".ini`n"
-             . "    config.ini`n`nRun 1-Detect.bat first.", "MonitorControls", "Iconx"
-        ExitApp
+        if (MsgBox("There is no config.ini yet.`n`nLook at the screens plugged in now and write one?"
+                 . "`n(A console window shows what is found; it closes by itself.)"
+                 , "MonitorControls - first run", "OKCancel Iconi") != "OK")
+            ExitApp
+        RunWait('powershell.exe -NoProfile -ExecutionPolicy Bypass -File "' A_ScriptDir '\Detect-Monitors.ps1"', A_ScriptDir)
+        if !FileExist(CfgFile) {
+            MsgBox "Detection did not write a config.ini.`n`nRun Detect-Monitors.ps1 from a PowerShell window to see why.", "MonitorControls", "Iconx"
+            ExitApp
+        }
+        FirstRun := true
     }
 
     CMM := Clean(IniRead(CfgFile, "Paths", "ControlMyMonitor", ""))
@@ -96,6 +119,11 @@ LoadConfig() {
         MsgBox "ControlMyMonitor.exe not found at:`n" CMM "`n`nFix the ControlMyMonitor= line under [Paths] in config.ini.", "MonitorControls", "Iconx"
         ExitApp
     }
+
+    ; The profile last applied, so a dock / wake can put newly attached
+    ; screens on it, and the tuner opens on it.
+    if (CurProfile = "")
+        CurProfile := Clean(IniRead(CfgFile, "State", "LastProfile", ""))
 
     ShowFeedback := (Clean(IniRead(CfgFile, "Options", "ShowFeedback", "1")) != "0")
     NudgeStep    := NumOr(Clean(IniRead(CfgFile, "Options", "NudgeStep", "10")), 10)
@@ -110,22 +138,31 @@ LoadConfig() {
     Latitude  := FloatOr(Clean(IniRead(CfgFile, "Options", "Latitude", "")), 0.0)
     Longitude := FloatOr(Clean(IniRead(CfgFile, "Options", "Longitude", "")), 0.0)
     SchedParse(Clean(IniRead(CfgFile, "Options", "AutoProfile", "")))
-    SchedOn   := AutoSchedule.Length > 0
+    ; The tray toggles write an ...On= key, so what you switched off stays off
+    ; after a restart. Without one, the old rule: on when there is something
+    ; to do.
+    SchedOn   := AutoSchedule.Length > 0 && OptionOn("AutoProfileOn", true)
     SchedLast := -1
 
     ; --- focus dim ----------------------------------------------------------
-    FocusDim   := FloatOr(Clean(IniRead(CfgFile, "Options", "FocusDim", "0")), 0.0)
+    lvl := FloatOr(Clean(IniRead(CfgFile, "Options", "FocusDim", "0")), 0.0)
+    FocusDimSaved := (lvl > 0) ? Clamp(lvl, 0.05, 1.0) : 0.45
+    FocusDim   := OptionOn("FocusDimOn", lvl > 0) ? FocusDimSaved : 0.0
     FocusDelay := NumOr(Clean(IniRead(CfgFile, "Options", "FocusDimDelay", "600")), 600)
-    if (FocusDim > 0 && FocusDim < 0.05)
-        FocusDim := 0.05
-    if (FocusDim > 1)
-        FocusDim := 1.0
 
     ; --- idle dim -----------------------------------------------------------
-    IdleAfter := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimAfter", "0")), 0)
+    secs := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimAfter", "0")), 0)
+    IdleAfterSaved := (secs > 0) ? secs : 300
+    IdleAfter := OptionOn("IdleDimOn", secs > 0) ? IdleAfterSaved : 0
     IdleLevel := FloatOr(Clean(IniRead(CfgFile, "Options", "IdleDimLevel", "0.35")), 0.35)
     IdleFadeMs := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimFadeMs", "1500")), 1500)
     IdleLevel := Clamp(IdleLevel, 0.05, 1.0)
+
+    ; A reload (after the tuner saves, say) must not forget the soft dim the
+    ; current profile put on each screen, or the next commit would undo it.
+    oldBase := Map()
+    for m in Mons
+        oldBase[m.name] := m.base
 
     Mons := []
     for name in StrSplit(Clean(IniRead(CfgFile, "Monitors", "Names", "")), ",") {
@@ -135,21 +172,25 @@ LoadConfig() {
         sec := "Monitor." name
         key    := Clean(IniRead(CfgFile, sec, "MonitorKey", ""))
         serial := Clean(IniRead(CfgFile, sec, "Serial", ""))
-        id     := Clean(IniRead(CfgFile, sec, "Id", ""))
 
         ; What ControlMyMonitor gets handed. Never \\.\DISPLAYn - Windows
-        ; renumbers those at boot. The hardware id is part of the panel.
-        target := key != "" ? key : (serial != "" ? serial : id)
+        ; renumbers those on every boot and dock. Serial first: two identical
+        ; panels share a hardware id, and handed the id ControlMyMonitor
+        ; just picks one of them.
+        target := serial != "" ? serial : key
 
         Mons.Push({ name:   name
                   , label:  Clean(IniRead(CfgFile, sec, "Label", name))
                   , type:   Clean(IniRead(CfgFile, sec, "Type", "External"))
-                  , id:     id
-                  ; The EDID key on its own, kept separate from target: the
-                  ; gamma ramps need it to look up the current \\.\DISPLAYn,
-                  ; which ControlMyMonitor never sees.
+                  ; Identity. Matched against what is attached by
+                  ; MonResolveAll, which fills in dev and attached.
                   , key:    key
+                  , serial: serial
                   , target: target
+                  , dev:    ""
+                  , attached: false
+                  ; The current profile's soft dim, owned by Dimmer.ahk.
+                  , base:   oldBase.Has(name) ? oldBase[name] : NeutralBase()
                   ; VCP 14. Declared in config rather than probed, because
                   ; only the values a panel actually lists are accepted.
                   ; Detect-Monitors.ps1 fills this in.
@@ -170,8 +211,159 @@ LoadConfig() {
             Profiles.Push(SubStr(sec, 9))
     }
 
-    A_IconTip := "MonitorControls - " . RegExReplace(CfgFile, ".*\\", "") . "`n"
-               . "Ctrl+Alt+1.." (Profiles.Length < 9 ? Profiles.Length : 9) " profiles, Ctrl+Alt+P/L input"
+    MonResolveAll()
+    UpdateTrayTip()
+}
+
+; Which catalog monitors are plugged in right now, and as which \\.\DISPLAYn.
+MonResolveAll() {
+    for m in Mons {
+        m.dev := ResolveDisplayDevice(m.key, m.serial)
+        ; A built-in panel listed before keys existed has no key; it is the
+        ; laptop's own screen, so it is always there.
+        m.attached := (m.dev != "") || (m.type = "Internal" && m.key = "")
+    }
+}
+
+MonIndexOfDevice(dev) {
+    if (dev = "")
+        return 0
+    for i, m in Mons
+        if (m.dev = dev)
+            return i
+    return 0
+}
+
+; RotateTarget may list several monitors - HomeRight, WorkRight - and the
+; first one plugged in right now is the one Ctrl+Alt+O turns.
+RotateTargetNow() {
+    names := []
+    for n in StrSplit(RotateTarget, ",")
+        if ((n := Trim(n)) != "")
+            names.Push(n)
+    for n in names
+        for m in Mons
+            if (m.name = n && m.attached)
+                return n
+    return names.Length ? names[1] : ""
+}
+
+; Reload config.ini without losing what is on screen - after the tuner saves,
+; or the Settings window changes something.
+ReloadConfigLive() {
+    LoadConfig()
+    DimRebuild(false)
+    BuildTray()
+    BuildHotkeys()
+    AutoStart()
+}
+
+UpdateTrayTip() {
+    tip := "MonitorControls - " (CurProfile != "" ? CurProfile : "no profile yet")
+    hdr := HdrDevices()
+    for k, d in Dim {
+        desc := DimDescribe(k)
+        if (desc = "normal")
+            continue
+        ; Asked to dim a screen Windows will not dim: say so rather than show a
+        ; percentage that is not on the screen.
+        if ArrayHas(hdr, d.dev)
+            desc := "not dimmed - HDR is on"
+        tip .= "`n" DimName(k) " " desc
+    }
+    ; Windows cuts a tray tooltip at 127 characters.
+    A_IconTip := SubStr(tip, 1, 127)
+}
+
+; ---------------------------------------------------------------------------
+;  Docking, undocking, waking, unlocking.
+;
+;  Windows renumbers \\.\DISPLAYn on all of these and often throws away the
+;  gamma ramps too. Before this existed the dimmer kept the screen list from
+;  startup, so after moving between desks it dimmed the wrong screen - or
+;  nothing - and believed a ramp was on screen that Windows had dropped.
+;
+;  Events arrive in bursts (a dock fires a dozen), so they are collected and
+;  handled once, after things have settled.
+; ---------------------------------------------------------------------------
+global DisplayForce := false
+
+WatchDisplays() {
+    OnMessage(0x7E,  (*) => DisplayEventSoon(1200, true))     ; WM_DISPLAYCHANGE
+    OnMessage(0x218, OnPowerBroadcast)                        ; WM_POWERBROADCAST
+    OnMessage(0x2B1, OnSessionChange)                         ; WM_WTSSESSION_CHANGE
+    OnMessage(0x219, OnDeviceChange)                          ; WM_DEVICECHANGE
+    DllCall("wtsapi32\WTSRegisterSessionNotification", "ptr", A_ScriptHwnd, "uint", 0)
+    ; Catches what sends no message at all: a fullscreen game or a driver
+    ; resetting the ramps behind our back.
+    SetTimer(DimWatch, 3000)
+}
+
+OnPowerBroadcast(wParam, *) {
+    if (wParam = 7 || wParam = 0x12)       ; PBT_APMRESUMESUSPEND / RESUMEAUTOMATIC
+        DisplayEventSoon(2500, true)
+}
+
+OnSessionChange(wParam, *) {
+    if (wParam = 8 || wParam = 1 || wParam = 3)   ; unlock / console or remote connect
+        DisplayEventSoon(1200, true)
+}
+
+OnDeviceChange(wParam, *) {
+    ; DBT_DEVNODES_CHANGED fires for any device, a USB stick included, so it
+    ; only counts when the set of screens really changed.
+    if (wParam = 7)
+        DisplayEventSoon(1500, false)
+}
+
+DisplayEventSoon(delay, force) {
+    global DisplayForce := DisplayForce || force
+    SetTimer(DisplaysChanged, -delay)
+}
+
+DisplaySignature() {
+    sig := []
+    for d in Displays
+        sig.Push(d.device "=" MonitorIdentity(d.key, d.serial))
+    return Join(sig, ",")
+}
+
+DisplaysChanged() {
+    global DisplayForce
+    force := DisplayForce
+    DisplayForce := false
+
+    before := DisplaySignature()
+    wasAttached := Map()
+    for m in Mons
+        if m.attached
+            wasAttached[m.name] := true
+
+    RefreshDisplays()
+    if (!force && DisplaySignature() = before)
+        return
+
+    DimRebuild(true)        ; fresh: every ramp is unknown now
+    FocusReset()
+    DimCommit(0, true)      ; and repaint every one of them
+
+    ; Screens that just appeared go onto the current profile, so docking at
+    ; work in the evening lands the Dells on Night too.
+    newOnes := []
+    for i, m in Mons
+        if (m.attached && !wasAttached.Has(m.name))
+            newOnes.Push(i)
+    if (CurProfile != "" && newOnes.Length) {
+        ApplyProfile(CurProfile, 0, newOnes, true)
+        ; A freshly plugged panel can take a few seconds before it answers
+        ; DDC/CI. SetValueIfNeeded makes the second pass free when the first
+        ; one landed.
+        SetTimer(ApplyProfile.Bind(CurProfile, 0, newOnes, true), -6000)
+    }
+
+    BuildTray()
+    UpdateTrayTip()
+    CheckNewMonitors()
 }
 
 
@@ -182,6 +374,8 @@ BuildTray() {
     for i, p in Profiles {
         label := (i <= 9) ? (p "`tCtrl+Alt+" i) : p
         T.Add(label, MenuProfile.Bind(p))
+        if (p = CurProfile)
+            T.Check(label)
     }
     T.Add()
     T.Add("Input: PC`tCtrl+Alt+P",      MenuInput.Bind("pc"))
@@ -191,9 +385,10 @@ BuildTray() {
     T.Add("Blank monitors`tCtrl+Alt+0", MenuPower.Bind("off"))
     T.Add("Wake monitors",              MenuPower.Bind("on"))
     T.Add()
-    T.Add("Rotate " . RotateTarget . ": landscape`tCtrl+Alt+Shift+O", MenuRotate.Bind("Landscape"))
-    T.Add("Rotate " . RotateTarget . ": portrait",                    MenuRotate.Bind("Portrait"))
-    T.Add("Rotate " . RotateTarget . ": toggle`tCtrl+Alt+O",          MenuRotate.Bind("Toggle"))
+    rot := RotateTargetNow()
+    T.Add("Rotate " . rot . ": landscape`tCtrl+Alt+Shift+O", MenuRotate.Bind("Landscape"))
+    T.Add("Rotate " . rot . ": portrait",                    MenuRotate.Bind("Portrait"))
+    T.Add("Rotate " . rot . ": toggle`tCtrl+Alt+O",          MenuRotate.Bind("Toggle"))
     T.Add("Which screen is which?",                                   (*) => ShowDisplays())
     T.Add()
     ; Menu.Check() matches on the WHOLE item text, shortcut hint and all. Hold
@@ -216,8 +411,13 @@ BuildTray() {
     T.Add(lIdle, (*) => ToggleIdleDim())
     if (IdleAfter > 0)
         T.Check(lIdle)
+    ; Only once Windows has actually refused a ramp - until then the limit is
+    ; not getting in anyone's way.
+    if ClampSeen
+        T.Add("Allow deeper dimming... (admin)", (*) => EnableDeepDim())
     T.Add()
-    T.Add("Tune profile...`tCtrl+Alt+T", (*) => ShowTuner())
+    T.Add("Settings...`tCtrl+Alt+T",     (*) => ShowSettings(1))
+    T.Add("Monitors...",                 (*) => ShowSettings(2))
     T.Add("Show current values",         (*) => ShowStatus())
     T.Add("Edit config.ini",             (*) => Run('notepad.exe "' . CfgFile . '"'))
     T.Add("Open ControlMyMonitor",       (*) => Run('"' . CMM . '"'))
@@ -230,11 +430,22 @@ MenuInput(which, *)  => SwitchInput(which)
 MenuPower(state, *)  => SetPower(state)
 MenuRotate(o, *)     => Rotate(o)
 
-; --- runtime toggles for the automatic behaviour ---------------------------
-; These do not write to config.ini: they are "not right now", not "not ever".
+; --- toggles for the automatic behaviour -----------------------------------
+; Saved to config.ini, so the tray, the Settings window and the next restart
+; all agree on what is switched on.
+OptionOn(key, default) {
+    v := Clean(IniRead(CfgFile, "Options", key, ""))
+    return (v = "") ? default : (v != "0")
+}
+
+SaveOption(key, value) {
+    try IniWrite(value, CfgFile, "Options", key)
+}
+
 ToggleSchedule() {
     global SchedOn := !SchedOn
     global SchedLast := -1
+    SaveOption("AutoProfileOn", SchedOn ? 1 : 0)
     AutoStart()
     if SchedOn
         SchedCheck()
@@ -242,36 +453,39 @@ ToggleSchedule() {
     Flash("Auto profile by time: " (SchedOn ? "on" : "off"))
 }
 
-global FocusDimSaved := 0.45
 ToggleFocusDim() {
+    SetFocusDim(FocusDim <= 0)
+    Flash((FocusDim > 0) ? Format("Unfocused screens dim to {:d}%", Round(FocusDim * 100))
+                         : "Unfocused screens: no longer dimmed")
+}
+
+SetFocusDim(on, level := "") {
     global FocusDimSaved
-    if (FocusDim > 0) {
-        FocusDimSaved := FocusDim
-        FocusSetEnabled(0)
-        Flash("Unfocused screens: no longer dimmed")
-    } else {
-        FocusSetEnabled(FocusDimSaved)
-        Flash(Format("Unfocused screens dim to {:d}%", Round(FocusDimSaved * 100)))
-    }
+    if (level != "")
+        FocusDimSaved := Clamp(level, 0.05, 1.0)
+    SaveOption("FocusDimOn", on ? 1 : 0)
+    SaveOption("FocusDim", Format("{:.2f}", FocusDimSaved))
+    FocusSetEnabled(on ? FocusDimSaved : 0)
     BuildTray()
 }
 
-global IdleAfterSaved := 300
 ToggleIdleDim() {
+    SetIdleDim(IdleAfter <= 0)
+    Flash((IdleAfter > 0) ? ("Idle dim: after " IdleAfter " s") : "Idle dim: off")
+}
+
+SetIdleDim(on, secs := "") {
     global IdleAfter, IdleAfterSaved, IdleIsDim
-    if (IdleAfter > 0) {
-        IdleAfterSaved := IdleAfter
-        IdleAfter := 0
-        if IdleIsDim {
-            IdleIsDim := false
-            for i, d in Dim
-                DimSetIdle(i, 1.0)
-            DimCommit(250)
-        }
-        Flash("Idle dim: off")
-    } else {
-        IdleAfter := IdleAfterSaved
-        Flash("Idle dim: after " IdleAfter " s")
+    if (secs != "" && secs > 0)
+        IdleAfterSaved := Integer(secs)
+    SaveOption("IdleDimOn", on ? 1 : 0)
+    SaveOption("IdleDimAfter", IdleAfterSaved)
+    IdleAfter := on ? IdleAfterSaved : 0
+    if (!on && IdleIsDim) {
+        IdleIsDim := false
+        for i, d in Dim
+            DimSetIdle(i, 1.0)
+        DimCommit(250)
     }
     AutoStart()
     BuildTray()
@@ -295,12 +509,19 @@ BuildHotkeys() {
     Hotkey("^!+Up",   (*) => Nudge(NudgeStep, true))
     Hotkey("^!+Down", (*) => Nudge(-NudgeStep, true))
     Hotkey("^!f",     (*) => ToggleFocusDim())
-    Hotkey("^!t",     (*) => ShowTuner())
+    Hotkey("^!t",     (*) => ShowSettings(1))
     Hotkey("^!m",     (*) => Run('"' . CMM . '"'))
     Hotkey("^!r",     (*) => Reload())
 }
 
 ApplyProfileHK(name, *) => ApplyProfile(name)
+
+; Lifts Windows' gamma clamp. Needs admin and a sign-out, so it runs in a
+; visible elevated window that explains itself.
+EnableDeepDim() {
+    try Run('*RunAs powershell.exe -NoProfile -ExecutionPolicy Bypass -NoExit -File "'
+          . A_ScriptDir . '\Set-SoftDim.ps1" -EnableDeepDim')
+}
 
 ; ---------------------------------------------------------------------------
 CmmRun(args) {
@@ -358,9 +579,20 @@ Flash(text) {
 ;  -NoSoft so it keeps its hands off the ramps. Run on its own from a shell or
 ;  at logon, Set-Profile.ps1 still does the whole job.
 ; ---------------------------------------------------------------------------
-ApplyProfile(name, fadeMs := -1) {
-    global CurProfile := name
+; only: an array of Mons indices to restrict the panel changes to (the soft
+; dim base is set for every monitor regardless - one that is not plugged in
+; picks it up when it appears). quiet: no tooltip, and the schedule is not
+; told a human chose this - used when a dock re-applies the current profile.
+ApplyProfile(name, fadeMs := -1, only := "", quiet := false) {
+    global CurProfile
+    if (name != CurProfile || !quiet) {
+        CurProfile := name
+        ; Remembered across restarts: the tuner opens on it, and a dock puts
+        ; new screens on it.
+        try IniWrite(name, CfgFile, "State", "LastProfile")
+    }
     parts := []
+    internalTouched := false
 
     for i, m in Mons {
         ; Soft dim first, and for EVERY monitor - a monitor with no entry in
@@ -377,7 +609,9 @@ ApplyProfile(name, fadeMs := -1) {
         }
 
         raw := Clean(IniRead(CfgFile, "Profile." name, m.name, ""))
-        if (raw = "")
+        if (raw = "" || !m.attached)
+            continue
+        if (IsObject(only) && !ArrayHas(only, i))
             continue
 
         v := StrSplit(raw, ",")
@@ -386,6 +620,7 @@ ApplyProfile(name, fadeMs := -1) {
 
         if (m.type = "Internal") {
             parts.Push(m.name ": " bright "%")
+            internalTouched := true
             continue
         }
         if (m.target = "" || !IsInteger(bright))
@@ -402,19 +637,25 @@ ApplyProfile(name, fadeMs := -1) {
     }
 
     DimCommit(fadeMs)
-    PsRun("Set-Profile.ps1", "-Name " name " -NonDdcOnly -NoSoft")
+    if internalTouched
+        PsRun("Set-Profile.ps1", "-Name " name " -NonDdcOnly -NoSoft")
+
+    BuildTray()             ; moves the check mark
+    UpdateTrayTip()
+    if quiet
+        return
 
     ; Choosing a profile by hand parks the schedule on the current slot, so it
     ; will not immediately overwrite the choice. The next boundary still fires.
     SchedMarkManual()
 
-    Flash(parts.Length ? (name "  -  " Join(parts, "   ")) : ("Profile '" name "' matched no monitors"))
+    Flash(parts.Length ? (name "  -  " Join(parts, "   ")) : ("Profile '" name "' matched no connected monitors"))
 }
 
 SwitchInput(which) {
     parts := []
     for m in Mons {
-        if (m.type = "Internal" || m.target = "")
+        if (m.type = "Internal" || m.target = "" || !m.attached)
             continue
 
         want := ""
@@ -431,14 +672,15 @@ SwitchInput(which) {
                 parts.Push(m.name ": bad input value")
                 continue
             }
-            cur := RunWait('"' . CMM . '" /GetValue "' . m.target . '" 60', , "Hide")
+            ; InputLow: Dells read DisplayPort-1 back as 3855, not 15.
+            cur := InputLow(RunWait('"' . CMM . '" /GetValue "' . m.target . '" 60', , "Hide"))
             want := (cur = Integer(m.pc)) ? m.lap : m.pc
         }
 
-        if (want = "") {
-            parts.Push(m.name ": not configured")
+        ; No input configured (a monitor only one machine ever uses, like the
+        ; ones at work) - nothing to switch, and nothing worth saying.
+        if (want = "")
             continue
-        }
         CmmRun('/SetValue "' m.target '" 60 ' want)
         parts.Push(m.name ": " want)
         if (SwitchDelay > 0)
@@ -450,7 +692,7 @@ SwitchInput(which) {
 
 SetPower(state) {
     for m in Mons {
-        if (m.type = "Internal" || m.target = "")
+        if (m.type = "Internal" || m.target = "" || !m.attached)
             continue
         if (state = "off")
             CmmRun('/SetValue "' m.target '" D6 4')
@@ -467,9 +709,9 @@ SetPower(state) {
 Nudge(delta, activeOnly := false) {
     only := 0
     if activeOnly {
-        only := DimIndexOfDevice(ActiveMonitorDevice())
+        only := MonIndexOfDevice(ActiveMonitorDevice())
         if !only {
-            Flash("Could not tell which screen is active")
+            Flash("That screen is not in the catalog - add it under Settings > Monitors")
             return
         }
     }
@@ -478,6 +720,8 @@ Nudge(delta, activeOnly := false) {
     internalName := ""
     for i, m in Mons {
         if (only && i != only)
+            continue
+        if !m.attached
             continue
         if (m.type = "Internal") {
             hasInternal := true
@@ -504,7 +748,7 @@ Rotate(orientation) {
     ; through the PowerShell script rather than ControlMyMonitor.
     code := PsRunWait("Set-Orientation.ps1", "-Orientation " orientation)
     if (code = 0) {
-        Flash(RotateTarget " -> " orientation)
+        Flash(RotateTargetNow() " -> " orientation)
         return
     }
     ; Don't pretend it worked - show the reason in a window that stays open.

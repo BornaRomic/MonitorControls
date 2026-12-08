@@ -62,7 +62,7 @@ $plan = Get-MonitorPlan $ini
 $byDevice = @{}
 foreach ($m in $plan) {
     if ($m.Type -eq 'Internal' -and -not $m.Key) { continue }
-    $dev = Resolve-DisplayDevice -Key $m.Key -FallbackId $m.Id
+    $dev = Resolve-MonitorDevice $m
     if ($dev) { $byDevice[$dev] = $m }
 }
 
@@ -80,6 +80,7 @@ if ($List) {
         Write-Info ("     adapter     : {0}" -f $d.Description)
         Write-Info ("     monitor     : {0}" -f $(if ($d.MonitorName) { $d.MonitorName } else { 'unknown' }))
         Write-Info ("     hardware id : {0}   <- stable across reboots" -f $d.MonitorKey)
+        Write-Info ("     serial      : {0}" -f $(if ($d.MonitorSerial) { $d.MonitorSerial } else { '(none reported)' }))
         Write-Info ("     resolution  : {0} x {1}" -f $d.Width, $d.Height)
         Write-Info ("     orientation : {0}" -f (Get-OrientationName $d.Orientation))
         Write-Info ("     desktop pos : x={0}, y={1}" -f $d.PositionX, $d.PositionY)
@@ -87,7 +88,7 @@ if ($List) {
             Write-Good ("     config entry: {0}  ({1})" -f $cfg.Name, $cfg.Label)
         } else {
             Write-Warn2  '     config entry: none - not listed in config.ini'
-            Write-Warn2 ("                   add  MonitorKey={0}  to a [Monitor.*] section" -f $d.MonitorKey)
+            Write-Warn2 ("                   add  MonitorKey={0}  Serial={1}  to a [Monitor.*] section" -f $d.MonitorKey, $d.MonitorSerial)
         }
     }
     Write-Info ''
@@ -105,7 +106,16 @@ if ($Device) {
     $targetDevice = $Device
     $targetLabel  = $Device
 } else {
-    $name = if ($Only) { $Only } else { Get-Ini $ini 'Options' 'RotateTarget' 'Right' }
+    # RotateTarget may list several monitors - HomeRight, WorkRight - and the
+    # first one plugged in right now wins, so one hotkey works at every desk.
+    $candidates = if ($Only) { @($Only) } else {
+        @((Get-Ini $ini 'Options' 'RotateTarget' 'Right') -split ',' | ForEach-Object { $_.Trim() } | Where-Object { $_ })
+    }
+    $name = $candidates[0]
+    foreach ($c in $candidates) {
+        $cm = $plan | Where-Object { $_.Name -eq $c } | Select-Object -First 1
+        if ($cm -and (Resolve-MonitorDevice $cm)) { $name = $c; break }
+    }
     $m = $plan | Where-Object { $_.Name -eq $name } | Select-Object -First 1
     if (-not $m) {
         Write-Bad ("No monitor named '{0}' in config.ini. Configured names: {1}" -f $name, (($plan | ForEach-Object { $_.Name }) -join ', '))
@@ -115,13 +125,12 @@ if ($Device) {
         Write-Bad ("'{0}' is the built-in laptop panel. Rotating it works, but it is not what you asked for - pass -Only <name> or -Device to pick another." -f $name)
         exit 1
     }
-    $targetDevice = Resolve-DisplayDevice -Key $m.Key -FallbackId $m.Id
+    $targetDevice = Resolve-MonitorDevice $m
     $targetLabel  = ("{0} ({1})" -f $m.Name, $m.Label)
     if (-not $targetDevice) {
         Write-Bad ("'{0}' is not attached right now, or cannot be identified." -f $name)
         Write-Info ("Config file    : {0}" -f (Get-ConfigPath))
-        Write-Info ("Looking for    : MonitorKey '{0}'" -f $m.Key)
-        Write-Info ("Stale fallback : Id '{0}'" -f $m.Id)
+        Write-Info ("Looking for    : MonitorKey '{0}'  Serial '{1}'" -f $m.Key, $m.Serial)
         Write-Info ''
         Write-Info 'Hardware ids that ARE attached right now:'
         try {
@@ -139,8 +148,8 @@ if ($Device) {
         Write-Info 'and check the monitor is showing THIS machine on its input selector -'
         Write-Info 'a monitor switched to another input often drops off the GPU entirely.'
         Write-Info ''
-        Write-Info 'Moved this folder between machines? Run 1-Detect.bat here to generate'
-        Write-Info ("a config for this machine ({0}); the scripts prefer it automatically." -f $env:COMPUTERNAME)
+        Write-Info 'A monitor you have not added yet? The tray app offers to add any new'
+        Write-Info 'screen it sees; or open Settings > Monitors.'
         exit 1
     }
 }

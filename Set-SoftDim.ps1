@@ -101,7 +101,7 @@ $targets = @()
 foreach ($m in $plan) {
     if ($m.Type -eq 'Internal' -and -not $m.Key) { continue }
     if ($Only -and ($Only -notcontains $m.Name)) { continue }
-    $dev = Resolve-DisplayDevice -Key $m.Key -FallbackId $m.Id
+    $dev = Resolve-MonitorDevice $m
     if ($dev) { $targets += [pscustomobject]@{ Name = $m.Name; Label = $m.Label; Device = $dev } }
 }
 

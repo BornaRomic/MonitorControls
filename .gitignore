@@ -8,7 +8,12 @@
 
 # Backup written by the tuner before it edits config.ini
 *.bak
-detected/vcp_1_____DISPLAY1_Monitor0.csv
-detected/vcp_1_____DISPLAY1_Monitor0.txt
-detected/vcp_2_____DISPLAY2_Monitor0.csv
-detected/vcp_2_____DISPLAY2_Monitor0.txt
+
+# Per-machine: real monitor serials, tool paths, your own profiles. The shape
+# lives in config.example.ini.
+config.ini
+config.*.ini
+!config.example.ini
+
+# Raw ControlMyMonitor reports from detection - per machine, per monitor.
+detected/

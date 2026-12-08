@@ -20,7 +20,7 @@
 ; ===========================================================================
 
 global TunerGui   := ""
-global TunerRows  := []      ; the controls, rebuilt when the layout changes
+global TunerRows  := Map()   ; Mons index -> controls; only attached monitors get a row
 global TunerVals  := []      ; the model, survives a rebuild
 global TunerDdl   := ""
 global TunerHint  := ""
@@ -32,21 +32,35 @@ global TunerProf  := ""
 global TunerDirty := Map()
 global TunerBusy  := false   ; suppress events while repopulating controls
 
+global TunerTab   := ""      ; the Tab3 control
+global SettingsTab := 1      ; which tab is showing - survives a rebuild
+global TunerPos   := ""      ; where the window was, so a rebuild does not jump
+
 ; ---------------------------------------------------------------------------
-ShowTuner() {
-    global TunerGui, TunerProf
+ShowTuner() => ShowSettings(1)
 
-    if (TunerVals.Length != Mons.Length)
-        TunerInitVals()
+; tab: 1 Profiles, 2 Monitors, 3 Automation, 4 Hotkeys
+ShowSettings(tab := 1) {
+    global TunerGui, TunerProf, SettingsTab
+    SettingsTab := tab
 
-    if (TunerProf = "" || !TunerHasProfile(TunerProf))
-        TunerProf := Profiles.Length ? Profiles[1] : ""
+    ; Rebuilt on every open: which screens are plugged in changes between
+    ; opens (home, work, the sofa).
+    TunerInitVals()
+
+    ; Open on the profile that is actually applied, not the first one in the
+    ; file - the question being asked is nearly always "tweak what I have".
+    TunerProf := TunerHasProfile(CurProfile) ? CurProfile : (Profiles.Length ? Profiles[1] : "")
 
     if (TunerProf != "")
         TunerLoadProfile(TunerProf)
 
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
+
+    ; Then settle the sliders on what the screens really show. A DDC read is
+    ; 50-150 ms per value, so the window appears first and catches up.
+    SetTimer(() => TunerReadLive(true), -30)
 }
 
 TunerHasProfile(name) {
@@ -59,7 +73,9 @@ TunerHasProfile(name) {
 TunerInitVals() {
     global TunerVals := []
     for m in Mons {
-        TunerVals.Push({ include: true
+        TunerVals.Push({ attached: m.attached
+                       , saved: ""           ; snapshot of the profile as stored
+                       , include: true
                        , bright: 50
                        , useContrast: false
                        , contrast: 50
@@ -68,8 +84,7 @@ TunerInitVals() {
                        , gamma: 100          ; 30..300 -> 0.30..3.00
                        , warmth: 0           ; 0..100  -> 0.00..1.00
                        , usePreset: false
-                       , preset: m.presets.Length ? m.presets[1].val : 0
-                       , dev: ResolveDisplayDevice(m.key, m.id) })
+                       , preset: m.presets.Length ? m.presets[1].val : 0 })
     }
 }
 
@@ -119,10 +134,22 @@ TunerLoadProfile(name) {
             v.usePreset := false
         }
 
-        ; Windows reassigns \\.\DISPLAYn at boot, so re-resolve from the EDID
-        ; key rather than trusting anything cached.
-        v.dev := ResolveDisplayDevice(m.key, m.id)
+        v.saved := TunerSnapshot(v)
     }
+}
+
+; What the profile holds, so a slider that has moved away from it can say so.
+TunerSnapshot(v) => { include: v.include, bright: v.bright
+                    , useContrast: v.useContrast, contrast: v.contrast
+                    , soft: v.soft, level: v.level, gamma: v.gamma, warmth: v.warmth }
+
+; "20" when it matches the profile, "20  (saved 45)" when it does not.
+TunerDiff(now, saved, shown := "", savedShown := "") {
+    if (shown = "")
+        shown := now
+    if (savedShown = "")
+        savedShown := saved
+    return (now = saved) ? shown : (shown "  (saved " savedShown ")")
 }
 
 TunerNum(s, fallback) {
@@ -136,55 +163,100 @@ TunerPct(s, fallback) {
     return (s != "" && IsNumber(s)) ? Round(Number(s) * 100) : fallback
 }
 
-; Pull whatever the monitors are showing right now into the sliders, so a
-; level dialled in on the monitor's own OSD can be captured as a profile.
-TunerReadLive() {
+; Pull whatever the screens are showing right now into the sliders: panel
+; brightness and contrast over DDC/CI, the built-in panel over WMI, and the
+; soft dim from what Dimmer.ahk holds. Runs on every open, and from the
+; "Read screens" button - so a level dialled in on the monitor's own OSD can
+; be captured as a profile.
+TunerReadLive(quiet := false) {
+    if !TunerGui
+        return
+    internal := TunerReadInternal()
     for i, m in Mons {
         v := TunerVals[i]
-        if (m.type = "Internal" || m.target = "")
+        if !v.attached
             continue
-        b := RunWait('"' CMM '" /GetValue "' m.target '" 10', , "Hide")
-        if (b >= 0 && b <= 100)
-            v.bright := b
-        if (v.useContrast) {
+
+        if (m.type = "Internal") {
+            if (internal >= 0)
+                v.bright := internal
+        } else if (m.target != "") {
+            b := RunWait('"' CMM '" /GetValue "' m.target '" 10', , "Hide")
+            if (b >= 0 && b <= 100)
+                v.bright := b
             c := RunWait('"' CMM '" /GetValue "' m.target '" 12', , "Hide")
             if (c >= 0 && c <= 100)
                 v.contrast := c
         }
+
+        ; The soft dim on screen is the profile's base - focus and idle dim
+        ; are moods, not settings, so they are left out.
+        base := m.base
+        if (base.level < 0.999 || Abs(base.gamma - 1.0) > 0.005 || base.warmth > 0.005) {
+            v.soft   := true
+            v.level  := Round(base.level * 100)
+            v.gamma  := Round(base.gamma * 100)
+            v.warmth := Round(base.warmth * 100)
+        }
     }
     TunerRefresh()
-    Flash("Read the current values off the monitors")
+    if !quiet
+        Flash("Read the current values off the monitors")
+}
+
+; Built-in panel brightness, 0-100, or -1. WMI straight from here - no
+; PowerShell round trip.
+TunerReadInternal() {
+    try {
+        for b in ComObjGet("winmgmts:\\.\root\wmi").ExecQuery("SELECT CurrentBrightness FROM WmiMonitorBrightness")
+            return b.CurrentBrightness
+    }
+    return -1
 }
 
 ; ---------------------------------------------------------------------------
-;  The window. Rebuilt from scratch when the soft-dim rows are toggled - two
-;  fixed layouts is far less code than reflowing one.
+;  The Settings window: Profiles (the tuner), Monitors, Automation, Hotkeys.
+;  Rebuilt from scratch when the soft-dim rows are toggled or the catalog
+;  changes - a few fixed layouts is far less code than reflowing one. The
+;  tab and the window position are carried across a rebuild.
 ; ---------------------------------------------------------------------------
 TunerBuild() {
-    global TunerGui, TunerRows, TunerDdl, TunerHint
+    global TunerGui, TunerRows, TunerDdl, TunerHint, TunerTab, SettingsTab, TunerPos
 
     if (TunerGui) {
+        try {
+            if DllCall("IsWindowVisible", "ptr", TunerGui.Hwnd) {
+                TunerGui.GetPos(&px, &py)
+                TunerPos := "x" px " y" py
+            }
+        }
+        try SettingsTab := TunerTab.Value
         try TunerGui.Destroy()
         TunerGui := ""
     }
-    TunerRows := []
+    TunerRows := Map()
 
-    W    := 496          ; content width
+    W    := 556          ; content width
     LBL  := 78           ; label column
     SLD  := 288          ; slider column
-    VAL  := 60           ; readout column
-    xLbl := 22
+    VAL  := 120          ; readout column - room for "(saved 45)"
+    X0   := 26           ; left edge inside the tab
+    xLbl := X0 + 10
     xSld := xLbl + LBL
     xVal := xSld + SLD + 8
 
-    g := Gui("-MaximizeBox", "MonitorControls - Tune profile")
+    g := Gui("-MaximizeBox", "MonitorControls - Settings")
     g.SetFont("s9", "Segoe UI")
     g.MarginX := 12
     g.MarginY := 12
     TunerGui := g
 
+    TunerTab := g.Add("Tab3", "xm ym", ["Profiles", "Monitors", "Automation", "Hotkeys"])
+    TunerTab.OnEvent("Change", TunerTabChanged)
+    TunerTab.UseTab(1)
+
     ; --- header ------------------------------------------------------------
-    g.Add("Text", "xm ym w46 h23 +0x200", "Profile")
+    g.Add("Text", "x" X0 " y+14 w46 h23 +0x200", "Profile")
     TunerDdl := g.Add("DropDownList", "x+4 yp w150 h300", Profiles)
     TunerSelectProfile(TunerProf)
     TunerDdl.OnEvent("Change", (*) => TunerPickProfile())
@@ -192,17 +264,30 @@ TunerBuild() {
     g.Add("Button", "x+8 yp w86 h23", "Revert").OnEvent("Click", (*) => TunerRevert())
     g.Add("Button", "x+6 yp w96 h23", "Read screens").OnEvent("Click", (*) => TunerReadLive())
 
-    TunerHint := g.Add("Text", "xm y+8 w" W " cGray", "")
+    ; Three lines: where the edits go, what "(saved n)" means, and which
+    ; plugged-in screens this profile does not cover yet.
+    TunerHint := g.Add("Text", "x" X0 " y+8 w" W " h46 cGray", "")
     TunerSetHint()
 
-    ; --- one block per monitor ---------------------------------------------
+    ; --- one block per attached monitor ------------------------------------
+    ; A monitor that is not plugged in has nothing to preview on, and its
+    ; stored values are left exactly as they are when this profile is saved.
+    away := []
+    hdrDevs := HdrDevices()
     for i, m in Mons {
         v := TunerVals[i]
+        if !v.attached {
+            away.Push(m.name)
+            continue
+        }
         row := {}
 
+        ; Gamma ramps do nothing on a screen in HDR - say so where the soft
+        ; dim sliders are, rather than leave them silently dead.
+        hdr := ArrayHas(hdrDevs, m.dev) ? "   -  HDR is on: soft dim has no effect here" : ""
         g.SetFont("s9 bold")
-        row.inc := g.Add("Checkbox", "xm y+10 w" W " h20"
-                       , m.name "    " m.label (m.type = "Internal" ? "   (built-in)" : ""))
+        row.inc := g.Add("Checkbox", "x" X0 " y+10 w" W " h20"
+                       , m.name "    " m.label (m.type = "Internal" ? "   (built-in)" : "") hdr)
         row.inc.Value := v.include
         row.inc.OnEvent("Click", TunerToggleInclude.Bind(i))
         g.SetFont("s9 norm")
@@ -259,13 +344,15 @@ TunerBuild() {
             }
         }
 
-        TunerRows.Push(row)
+        TunerRows[i] := row
         TunerEnableRow(i)
-        g.Add("Text", "xm y+10 w" W " h1 +0x10")     ; separator
+        g.Add("Text", "x" X0 " y+10 w" W " h1 +0x10")     ; separator
     }
+    if away.Length
+        g.Add("Text", "x" X0 " y+8 w" W " cGray", "Not connected, kept as saved: " Join(away, ", "))
 
     ; --- footer ------------------------------------------------------------
-    cLive := g.Add("Checkbox", "xm y+10 h20", "Live preview")
+    cLive := g.Add("Checkbox", "x" X0 " y+10 h20", "Live preview")
     cLive.Value := TunerLive
     cLive.OnEvent("Click", TunerSetLive)
 
@@ -281,13 +368,34 @@ TunerBuild() {
     cExtra.Value := TunerExtra
     cExtra.OnEvent("Click", TunerSetExtraRows)
 
-    g.Add("Button", "xm y+12 w96 h26", "Apply now").OnEvent("Click", (*) => TunerApplyAll())
+    g.Add("Button", "x" X0 " y+12 w96 h26", "Apply now").OnEvent("Click", (*) => TunerApplyAll())
     g.Add("Button", "x+6 yp w120 h26 Default", "Save").OnEvent("Click", (*) => TunerSave(TunerProf))
     g.Add("Button", "x+6 yp w110 h26", "Save as new...").OnEvent("Click", (*) => TunerSaveAs())
-    g.Add("Button", "x+6 yp w56 h26", "Close").OnEvent("Click", (*) => TunerGui.Hide())
+
+    ; --- the other tabs live in Settings.ahk ---------------------------------
+    TunerTab.UseTab(2)
+    SettingsMonitorsTab(g, X0, W)
+    TunerTab.UseTab(3)
+    SettingsAutoTab(g, X0, W)
+    TunerTab.UseTab(4)
+    SettingsHotkeysTab(g, X0, W)
+    TunerTab.UseTab()
+
+    g.Add("Button", "xm y+10 w72 h26", "Close").OnEvent("Click", (*) => TunerGui.Hide())
+    TunerTab.Choose(SettingsTab)
 
     g.OnEvent("Close",  (*) => TunerGui.Hide())
     g.OnEvent("Escape", (*) => TunerGui.Hide())
+}
+
+TunerTabChanged(*) {
+    global SettingsTab := TunerTab.Value
+}
+
+; Show at the last position, so a rebuild (ticking "GPU soft dim", renaming a
+; monitor) does not make the window jump back to the middle of the screen.
+TunerShowWin() {
+    TunerGui.Show(TunerPos)
 }
 
 TunerF2(sliderUnits) => Format("{:.2f}", sliderUnits / 100.0)
@@ -310,8 +418,15 @@ TunerSelectProfile(name) {
 TunerSetHint() {
     if !TunerHint
         return
-    TunerHint.Value := "Editing [Profile." TunerProf "] in " RegExReplace(CfgFile, ".*\\", "")
-                     . "  -  unticked monitors are left alone by this profile."
+    missing := []
+    for i, v in TunerVals
+        if (v.attached && !v.saved.include)
+            missing.Push(Mons[i].name)
+    txt := "Editing [Profile." TunerProf "] in " RegExReplace(CfgFile, ".*\\", "") ". "
+         . "Sliders show the screens as they are now; (saved n) is what the profile holds."
+    if missing.Length
+        txt .= "`nNot in " TunerProf " yet: " Join(missing, ", ") " - tick to add, then Save."
+    TunerHint.Value := txt
 }
 
 TunerSetLive(ctrl, *) {
@@ -325,13 +440,13 @@ TunerSetLink(ctrl, *) {
 TunerSetSoftRows(ctrl, *) {
     global TunerSoft := ctrl.Value
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
 }
 
 TunerSetExtraRows(ctrl, *) {
     global TunerExtra := ctrl.Value
     TunerBuild()
-    TunerGui.Show()
+    TunerShowWin()
 }
 
 ; The preset dropdown lists labels, but the profile stores the VCP value, so
@@ -363,21 +478,17 @@ TunerRefresh() {
         v := TunerVals[i]
         row.inc.Value := v.include
         row.b.Value   := v.bright
-        row.bv.Value  := v.bright
         if row.HasProp("con") {
             row.conOn.Value := v.useContrast
             row.con.Value   := v.contrast
-            row.conv.Value  := v.contrast
         }
         if row.HasProp("lvl") {
             row.softOn.Value := v.soft
             row.lvl.Value    := v.level
-            row.lvlv.Value   := v.level "%"
             row.gam.Value    := v.gamma
-            row.gamv.Value   := TunerF2(v.gamma)
             row.wrm.Value    := v.warmth
-            row.wrmv.Value   := TunerF2(v.warmth)
         }
+        TunerReadouts(i)
         if row.HasProp("pre") {
             row.preOn.Value := v.usePreset
             ChoosePresetCtrl(row.pre, Mons[i].presets, v.preset)
@@ -386,6 +497,27 @@ TunerRefresh() {
     }
     global TunerBusy := false
     TunerSetHint()
+}
+
+; The numbers next to the sliders, with "(saved n)" wherever the screen has
+; moved away from what the profile holds. Only compared when the profile
+; covers this monitor - otherwise there is nothing saved to differ from.
+TunerReadouts(i) {
+    row := TunerRows[i]
+    v   := TunerVals[i]
+    s   := v.saved
+    cmp := s.include
+    row.bv.Value := cmp ? TunerDiff(v.bright, s.bright) : v.bright
+    if row.HasProp("con")
+        row.conv.Value := (cmp && s.useContrast) ? TunerDiff(v.contrast, s.contrast) : v.contrast
+    if row.HasProp("lvl") {
+        sl := s.soft ? s.level  : 100
+        sg := s.soft ? s.gamma  : 100
+        sw := s.soft ? s.warmth : 0
+        row.lvlv.Value := cmp ? TunerDiff(v.level, sl, v.level "%", sl "%") : v.level "%"
+        row.gamv.Value := cmp ? TunerDiff(v.gamma, sg, TunerF2(v.gamma), TunerF2(sg)) : TunerF2(v.gamma)
+        row.wrmv.Value := cmp ? TunerDiff(v.warmth, sw, TunerF2(v.warmth), TunerF2(sw)) : TunerF2(v.warmth)
+    }
 }
 
 TunerEnableRow(i) {
@@ -400,7 +532,7 @@ TunerEnableRow(i) {
     if row.HasProp("lvl") {
         ; A monitor that is not attached right now has no \\.\DISPLAYn, so
         ; there is nothing to hang a gamma ramp on.
-        attached := (v.dev != "")
+        attached := (Mons[i].dev != "")
         row.softOn.Enabled := v.include && attached
         on := v.include && v.soft && attached
         row.lvl.Enabled := on
@@ -422,7 +554,7 @@ TunerBright(i, ctrl, *) {
     v := TunerVals[i]
     delta := ctrl.Value - v.bright
     v.bright := ctrl.Value
-    TunerRows[i].bv.Value := v.bright
+    TunerReadouts(i)
     TunerMark(i)
 
     ; Linked mode moves the others by the same STEP, not to the same value.
@@ -432,11 +564,11 @@ TunerBright(i, ctrl, *) {
     if (TunerLink && delta != 0) {
         global TunerBusy := true
         for j, other in TunerVals {
-            if (j = i || !other.include)
+            if (j = i || !other.include || !TunerRows.Has(j))
                 continue
             other.bright := Clamp(other.bright + delta, 0, 100)
             TunerRows[j].b.Value  := other.bright
-            TunerRows[j].bv.Value := other.bright
+            TunerReadouts(j)
             TunerMark(j)
         }
         global TunerBusy := false
@@ -448,7 +580,7 @@ TunerContrast(i, ctrl, *) {
     if TunerBusy
         return
     TunerVals[i].contrast := ctrl.Value
-    TunerRows[i].conv.Value := ctrl.Value
+    TunerReadouts(i)
     TunerMark(i)
     TunerSchedule()
 }
@@ -461,9 +593,7 @@ TunerSoftChange(i, *) {
     v.level  := row.lvl.Value
     v.gamma  := row.gam.Value
     v.warmth := row.wrm.Value
-    row.lvlv.Value := v.level "%"
-    row.gamv.Value := TunerF2(v.gamma)
-    row.wrmv.Value := TunerF2(v.warmth)
+    TunerReadouts(i)
     if TunerLive
         TunerApplySoft(i)          ; a DllCall, so no debounce needed
 }
@@ -515,7 +645,7 @@ TunerTogglePreset(i, ctrl, *) {
 TunerApplyPreset(i) {
     m := Mons[i]
     v := TunerVals[i]
-    if (!v.include || !v.usePreset || m.target = "")
+    if (!v.attached || !v.include || !v.usePreset || m.target = "")
         return
     CmmRun('/SetValue "' m.target '" 14 ' v.preset)
 }
@@ -562,7 +692,7 @@ TunerFlush() {
 TunerApplyOne(i) {
     m := Mons[i]
     v := TunerVals[i]
-    if !v.include
+    if (!v.attached || !v.include)
         return
 
     if (m.type = "Internal") {
@@ -582,7 +712,7 @@ TunerApplyOne(i) {
 ; Duration 0: the slider under your finger already is the animation.
 TunerApplySoft(i) {
     v := TunerVals[i]
-    if (v.dev = "")
+    if (Mons[i].dev = "")
         return
 
     if (!v.include || !v.soft)
@@ -592,13 +722,19 @@ TunerApplySoft(i) {
 
     DimCommit(0)
 
-    if (Dim[i].clamped)
-        Flash(Mons[i].name ": Windows clamped that ramp.`nRun Set-SoftDim.ps1 -EnableDeepDim from an admin window, then sign out and back in.")
+    ; Asked for darker than Windows allows: Dimmer.ahk holds the screen at the
+    ; darkest level it accepted, so say why the slider stopped doing anything.
+    d := DimOfMon(i)
+    if (d && v.include && v.soft && d.floor > 0.051 && v.level / 100.0 < d.floor)
+        Flash(Mons[i].name ": Windows will not go below " Round(d.floor * 100) "%.`n"
+            . "Tray menu > Allow deeper dimming lifts the limit.")
 }
 
 TunerApplyAll() {
     global TunerDirty := Map()
     for i, v in TunerVals {
+        if !v.attached
+            continue
         TunerApplyOne(i)
         TunerApplyPreset(i)
         TunerApplySoft(i)
@@ -626,6 +762,9 @@ TunerSave(name) {
 
     for i, m in Mons {
         v := TunerVals[i]
+        ; Not plugged in: nothing was previewed, so nothing is changed.
+        if !v.attached
+            continue
         if !v.include {
             try IniDelete(CfgFile, "Profile." name, m.name)
             continue
@@ -639,6 +778,8 @@ TunerSave(name) {
     softNew := TunerSectionIsNew("Soft." name)
     for i, m in Mons {
         v := TunerVals[i]
+        if !v.attached
+            continue
         if (!v.include || !v.soft) {
             try IniDelete(CfgFile, "Soft." name, m.name)
             continue
@@ -653,17 +794,19 @@ TunerSave(name) {
 
     TunerSaveSection("Preset." name, "usePreset", "preset")
 
+    ; What is on screen is now what the profile holds.
+    for v in TunerVals
+        v.saved := TunerSnapshot(v)
+
     ; A profile that did not exist a moment ago needs a tray entry and a
     ; Ctrl+Alt+n of its own.
-    LoadConfig()
-    BuildTray()
-    BuildHotkeys()
+    ReloadConfigLive()
 
     global TunerProf := name
     TunerDdl.Delete()
     TunerDdl.Add(Profiles)
     idx := TunerSelectProfile(name)
-    TunerSetHint()
+    TunerRefresh()
 
     Flash("Saved [Profile." name "]" (idx && idx <= 9 ? "   -   Ctrl+Alt+" idx : ""))
 }
@@ -674,6 +817,8 @@ TunerSaveSection(section, flagProp, valueProp) {
     isNew := TunerSectionIsNew(section)
     for i, m in Mons {
         v := TunerVals[i]
+        if !v.attached
+            continue
         if (!v.include || m.type = "Internal" || !v.%flagProp%) {
             try IniDelete(CfgFile, section, m.name)
             continue

@@ -85,9 +85,15 @@ EdidText(hex, tag) {
 ; any panel with that id - fine until there are two of them, which is why
 ; "Add monitor" always records the serial.
 MonitorMatches(cfgKey, cfgSerial, dispKey, dispSerial) {
-    if (cfgKey = "" || dispKey != cfgKey)
+    if (cfgKey = "")
         return false
-    return (cfgSerial = "") || (dispSerial = cfgSerial)
+    ; With a serial, the serial decides, within one maker (the first three
+    ; letters). Some panels report a different product id on each input - a
+    ; Dell S3220DGF is DELD0F3 on HDMI and DELD0F4 on DisplayPort - so the
+    ; full id would lose the monitor whenever the cable moves.
+    if (cfgSerial != "")
+        return dispSerial = cfgSerial && SubStr(dispKey, 1, 3) = SubStr(cfgKey, 1, 3)
+    return dispKey = cfgKey
 }
 
 ; One string per physical panel, for remembering which ones were attached.

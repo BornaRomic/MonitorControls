@@ -72,9 +72,12 @@ MonitorKey=DEL422D
 Serial=AAA1111
 ```
 
-- **Two of the same model are told apart by serial.** The serial is matched
-  when it's set; a monitor without one in the config matches on the hardware
-  id alone, and if two identical panels both lack a serial the leftmost wins.
+- **Two of the same model are told apart by serial.** When a serial is set it
+  decides, within the same maker - some panels report a different hardware id
+  on each input (a Dell S3220DGF is `DELD0F3` on HDMI, `DELD0F4` on
+  DisplayPort), so moving the cable doesn't lose it. A monitor without a
+  serial in the config matches on the hardware id alone, and if two identical
+  panels both lack one the leftmost wins.
 - **Profiles list monitors by name.** `[Profile.Night]` can hold `HomeLeft=`,
   `WorkLeft=` and `Laptop=` side by side; applying it touches whichever are
   connected and leaves the rest of the lines alone. A profile tuned at home

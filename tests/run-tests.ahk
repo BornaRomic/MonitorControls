@@ -66,6 +66,11 @@ Eq("twin with other serial",    MonitorMatches("DEL422D", "BBK69H3", "DEL422D", 
 Eq("no serial in config",       MonitorMatches("PHLC323", "", "PHLC323", "1322131231233"), true)
 Eq("other key",                 MonitorMatches("PHLC323", "", "DELD0F3", ""), false)
 Eq("empty config key",          MonitorMatches("", "", "", ""), false)
+; A Dell shows a different product id on each input (D0F3 on HDMI, D0F4 on
+; DP), so with a serial it is the serial that decides - within one maker.
+Eq("same serial, other port id", MonitorMatches("DELD0F3", "3XGSF43", "DELD0F4", "3XGSF43"), true)
+Eq("same serial, other maker",  MonitorMatches("DELD0F3", "3XGSF43", "PHLC323", "3XGSF43"), false)
+Eq("no serial, other port id",  MonitorMatches("DELD0F3", "", "DELD0F4", ""), false)
 
 ; --- inputs ------------------------------------------------------------------
 Eq("InputLow Dell DP",          InputLow(3855), 15)

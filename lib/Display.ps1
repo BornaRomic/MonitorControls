@@ -352,9 +352,11 @@ function ConvertTo-DisplayDeviceName {
 function Resolve-DisplayDevice {
     <#
       Returns the current \\.\DISPLAYn for a monitor, or $null when it is not
-      attached. Key is the EDID hardware id (PHLC323); Serial, when set, must
-      match too - two identical panels share a Key and only the serial tells
-      them apart.
+      attached. Key is the EDID hardware id (PHLC323). Serial, when set,
+      decides instead, within the same maker (first three letters of Key):
+      two identical panels share a Key and only the serial tells them apart,
+      and some panels report a different product id on each input (a Dell
+      S3220DGF is DELD0F3 on HDMI, DELD0F4 on DisplayPort).
 
       There is deliberately no fallback to a remembered \\.\DISPLAYn: those
       are handed out again on every dock and boot, so a stale one points at
@@ -366,10 +368,15 @@ function Resolve-DisplayDevice {
     )
     if (-not $Key) { return $null }
 
-    $hit = @(Get-DisplayList | Where-Object { $_.MonitorKey -and $_.MonitorKey -eq $Key })
     if ($Serial) {
-        $hit = @($hit | Where-Object { $_.MonitorSerial -and $_.MonitorSerial -eq $Serial })
-    } elseif ($hit.Count -gt 1) {
+        $maker = $Key.Substring(0, [Math]::Min(3, $Key.Length))
+        $hit = @(Get-DisplayList | Where-Object {
+            $_.MonitorSerial -and $_.MonitorSerial -eq $Serial -and
+            $_.MonitorKey -and $_.MonitorKey.StartsWith($maker, [StringComparison]::OrdinalIgnoreCase) })
+    } else {
+        $hit = @(Get-DisplayList | Where-Object { $_.MonitorKey -and $_.MonitorKey -eq $Key })
+    }
+    if ($hit.Count -gt 1) {
         # Two identical panels and no serial to tell them apart: take the
         # leftmost, deterministically.
         $hit = @($hit | Sort-Object PositionX)

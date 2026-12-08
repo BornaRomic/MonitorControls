@@ -28,6 +28,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
+. (Join-Path $PSScriptRoot 'lib\Display.ps1')
 
 $ini  = Read-IniFile (Get-ConfigPath)
 $plan = Get-MonitorPlan $ini
@@ -40,6 +41,7 @@ $done = @()
 foreach ($m in $plan) {
     if ($m.Type -eq 'Internal') { continue }
     if ($Only -and ($Only -notcontains $m.Name)) { continue }
+    if (-not (Test-MonitorAttached $m)) { continue }
     $target = Get-CmmTarget $m
     if (-not $target) { continue }
 

@@ -26,6 +26,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
+. (Join-Path $PSScriptRoot 'lib\Display.ps1')
 
 $ini  = Read-IniFile (Get-ConfigPath)
 $plan = Get-MonitorPlan $ini
@@ -37,6 +38,7 @@ foreach ($m in $plan) {
     if ($Only -and ($Only -notcontains $m.Name)) { continue }
     if ($InternalOnly -and $m.Type -ne 'Internal') { continue }
     if ($ExternalOnly -and $m.Type -eq 'Internal') { continue }
+    if (-not (Test-MonitorAttached $m)) { continue }
 
     if ($m.Type -eq 'Internal') {
         $cur = Get-InternalBrightness

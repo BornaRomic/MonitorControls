@@ -56,7 +56,7 @@ function Read-IniFile {
     param([Parameter(Mandatory)][string]$Path)
 
     if (-not (Test-Path -LiteralPath $Path)) {
-        throw "Config file not found: $Path`nRun 1-Detect.bat first to generate it."
+        throw "Config file not found: $Path`nStart MonitorControls.ahk once - it runs detection and writes one."
     }
 
     $ini = [ordered]@{}
@@ -279,7 +279,6 @@ function Get-MonitorPlan {
             Name         = $n
             Label        = (Get-Ini $Ini $sec 'Label' $n)
             Type         = (Get-Ini $Ini $sec 'Type' 'External')
-            Id           = (Get-Ini $Ini $sec 'Id' '')
             Key          = (Get-Ini $Ini $sec 'MonitorKey' '')
             Serial       = (Get-Ini $Ini $sec 'Serial' '')
             InputPC      = (Get-Ini $Ini $sec 'InputPC' '')
@@ -292,15 +291,28 @@ function Get-MonitorPlan {
 
 # The string handed to ControlMyMonitor to identify a monitor.
 #
-# Deliberately NOT \\.\DISPLAYn - Windows renumbers those at boot, so a config
-# keyed on them breaks after a reboot. ControlMyMonitor accepts the Short
-# Monitor ID (the EDID hardware id, e.g. PHLC323) and the serial number, both
-# of which are properties of the panel itself and never move.
+# Deliberately NOT \\.\DISPLAYn - Windows renumbers those at boot and on every
+# dock, so a config keyed on them breaks. ControlMyMonitor accepts the serial
+# number and the Short Monitor ID (the EDID hardware id, e.g. PHLC323), both
+# properties of the panel itself.
+#
+# Serial first: two identical monitors share a hardware id (a pair of Dell
+# U2722D are both DEL422D), and handed the id ControlMyMonitor just picks one.
 function Get-CmmTarget {
     param($Monitor)
-    if ($Monitor.Key)    { return $Monitor.Key }
     if ($Monitor.Serial) { return $Monitor.Serial }
-    return $Monitor.Id
+    if ($Monitor.Key)    { return $Monitor.Key }
+    return $null
+}
+
+# Input source (VCP 60) as the monitor reports it -> the value to compare with
+# InputPC / InputLaptop. Some panels (Dell, for one) put a copy in the high
+# byte, so DisplayPort-1 reads back as 3855 (0x0F0F) rather than 15.
+function Get-InputLow {
+    param($Value)
+    $i = 0
+    if (-not [int]::TryParse("$Value", [ref]$i)) { return $Value }
+    return ($i -band 0xFF)
 }
 
 function Split-ProfileValue {

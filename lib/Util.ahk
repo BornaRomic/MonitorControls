@@ -50,3 +50,69 @@ PresetLabel(v) {
                       , 13, "User 3")
     return names.Has(v) ? names[v] : ("Preset " v)
 }
+
+; ---------------------------------------------------------------------------
+;  Monitor identity
+; ---------------------------------------------------------------------------
+
+; Byte n (0-based) of a REG_BINARY value as RegRead hands it back - a hex
+; string, two characters a byte. -1 past the end.
+HexByte(hex, n) => (StrLen(hex) >= n * 2 + 2) ? Integer("0x" SubStr(hex, n * 2 + 1, 2)) : -1
+
+; Text from one of an EDID's four 18-byte display descriptors. tag 0xFF is the
+; serial number, 0xFC the monitor name. "" when the panel has no such block.
+;
+; The serial is what tells two identical monitors apart: a pair of Dell
+; U2722D share the hardware id DEL422D, and only this differs.
+EdidText(hex, tag) {
+    for o in [54, 72, 90, 108] {
+        if (HexByte(hex, o) = 0 && HexByte(hex, o + 1) = 0 && HexByte(hex, o + 3) = tag) {
+            s := ""
+            loop 13 {
+                b := HexByte(hex, o + 4 + A_Index)
+                if (b <= 0 || b = 0x0A)
+                    break
+                s .= Chr(b)
+            }
+            return Trim(s)
+        }
+    }
+    return ""
+}
+
+; How a catalog entry and an attached display are matched: the hardware id,
+; plus the serial when the entry has one. An entry without a serial matches
+; any panel with that id - fine until there are two of them, which is why
+; "Add monitor" always records the serial.
+MonitorMatches(cfgKey, cfgSerial, dispKey, dispSerial) {
+    if (cfgKey = "" || dispKey != cfgKey)
+        return false
+    return (cfgSerial = "") || (dispSerial = cfgSerial)
+}
+
+; One string per physical panel, for remembering which ones were attached.
+MonitorIdentity(key, serial) => key "|" serial
+
+; Input source (VCP 60) as read back -> the value to compare with InputPC /
+; InputLaptop. Some panels (Dell among them) repeat it in the high byte, so
+; DisplayPort-1 reads back as 3855 (0x0F0F) rather than 15.
+InputLow(v) => IsInteger(v) ? (Integer(v) & 0xFF) : v
+
+; ---------------------------------------------------------------------------
+;  Dimming
+; ---------------------------------------------------------------------------
+
+; Output level a screen should land on: the profile's soft dim, times focus
+; dim, times idle dim - never below the darkest level Windows accepted
+; (floor), and never below 5% so nothing can go fully black.
+DimTarget(base, focusMul, idleMul, floor := 0.05) {
+    v := Clamp(base * focusMul * idleMul, 0.05, 1.0)
+    return (v < floor) ? Min(floor, 1.0) : v
+}
+
+ArrayHas(arr, v) {
+    for x in arr
+        if (x = v)
+            return true
+    return false
+}

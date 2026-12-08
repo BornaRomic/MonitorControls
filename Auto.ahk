@@ -83,6 +83,7 @@ IdleCheck() {
     ; Slow on the way down so it is not startling, quick on the way back so the
     ; screen is usable by the time you have finished moving the mouse.
     DimCommit(idle ? IdleFadeMs : 250)
+    UpdateTrayTip()
 }
 
 ; ===========================================================================
@@ -123,6 +124,20 @@ FocusApply(dev) {
     for i, d in Dim
         DimSetFocus(i, (dev = "" || d.dev = dev) ? 1.0 : FocusDim)
     DimCommit()
+    UpdateTrayTip()
+}
+
+; After a display event the screen list is brand new: forget which screen was
+; focused and decide again, without waiting out FocusDimDelay - the desk did
+; not change under the user's attention, only under Windows'.
+FocusReset() {
+    global FocusDev := "", FocusSeenDev := ""
+    if (FocusDim <= 0)
+        return
+    dev := ActiveMonitorDevice()
+    global FocusDev := dev, FocusSeenDev := dev
+    for i, d in Dim
+        DimSetFocus(i, (dev = "" || d.dev = dev) ? 1.0 : FocusDim)
 }
 
 FocusSetEnabled(level) {

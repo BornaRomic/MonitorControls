@@ -152,7 +152,7 @@ foreach ($m in $monitors) {
                 '10' { if ($cur -match '^\d+$') { $curBright = [int]$cur } }
                 '12' { if ($cur -match '^\d+$') { $curContrast = [int]$cur } }
                 '60' {
-                    if ($cur -match '^\d+$') { $curInput = [int]$cur }
+                    if ($cur -match '^\d+$') { $curInput = [int](Get-InputLow $cur) }
                     if ($colPos) {
                         $pos = ("$($r.$colPos)").Trim()
                         $inputOptions = @([regex]::Matches($pos, '\d+') | ForEach-Object { [int]$_.Value } | Select-Object -Unique)
@@ -182,7 +182,7 @@ foreach ($m in $monitors) {
         }
         if ($null -eq $curInput) {
             $v = Get-MonitorVcp -Exe $exe -MonitorId $m.DeviceName -Code $script:VCP.InputSource
-            if ($null -ne $v -and $v -gt 0 -and $v -lt 255) { $curInput = [int]$v }
+            if ($null -ne $v -and $v -gt 0) { $v = Get-InputLow $v; if ($v -gt 0) { $curInput = [int]$v } }
         }
     }
 
@@ -315,11 +315,8 @@ foreach ($d in $externals) {
     Add-Line  ';   Stable identity. This is what every script keys on - it is burned'
     Add-Line  ';   into the panel and survives reboots, re-cabling and GPU changes.'
     Add-Line ("MonitorKey={0}" -f $d.ShortId)
+    Add-Line  ';   Serial tells two identical panels apart (they share MonitorKey).'
     Add-Line ("Serial={0}" -f $d.Serial)
-    Add-Line  ';   Windows display number at the time of detection. VOLATILE - Windows'
-    Add-Line  ';   renumbers these at boot. Kept only as a fallback; nothing breaks'
-    Add-Line  ';   when it goes stale.'
-    Add-Line ("Id={0}" -f $d.DeviceName)
     Add-Line ''
     Add-Line ';   Input source values this monitor reports:'
     if ($d.InputOptions.Count -gt 0) {
@@ -359,6 +356,10 @@ if ($hasInternal) {
     Add-Line '; Internal panels do not answer DDC/CI, so this one is driven through WMI'
     Add-Line '; instead of ControlMyMonitor. It has no input to switch.'
     Add-Line 'Type=Internal'
+    # Its hardware id lets the gamma-ramp features (soft dim, focus dim) find
+    # it. The panel that did not answer DDC/CI is the built-in one.
+    $intKey = @($details | Where-Object { -not $_.IsExternal -and $_.ShortId } | Select-Object -First 1)
+    if ($intKey.Count -gt 0) { Add-Line ("MonitorKey={0}" -f $intKey[0].ShortId) }
     Add-Line ''
 }
 

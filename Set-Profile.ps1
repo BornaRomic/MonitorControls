@@ -67,6 +67,8 @@ if ($List -or -not $Name) {
         if ($m.Type -eq 'Internal') {
             $v = Get-InternalBrightness
             Write-Info ("  {0,-10} {1}" -f $m.Name, $(if ($null -ne $v) { "$v%" } else { 'unknown' }))
+        } elseif (-not (Test-MonitorAttached $m)) {
+            Write-Info ("  {0,-10} not connected" -f $m.Name)
         } elseif ($exe) {
             $v = Get-MonitorVcp -Exe $exe -MonitorId (Get-CmmTarget $m) -Code $script:VCP.Brightness
             Write-Info ("  {0,-10} {1}" -f $m.Name, $v)
@@ -91,6 +93,9 @@ foreach ($m in $plan) {
     if ($NonDdcOnly -and $m.Type -ne 'Internal') { continue }
     if ($ExternalOnly -and $m.Type -eq 'Internal') { continue }
     if (-not $ini[$section].Contains($m.Name)) { continue }
+    # The catalog lists every monitor you have ever used; only the ones
+    # plugged in right now get touched.
+    if (-not (Test-MonitorAttached $m)) { continue }
 
     $vals = Split-ProfileValue $ini[$section][$m.Name]
     if ($null -eq $vals.Brightness) { continue }
@@ -106,7 +111,7 @@ foreach ($m in $plan) {
     }
 
     if (-not $exe) { Write-Bad 'ControlMyMonitor.exe not found - check [Paths] in config.ini.'; exit 1 }
-    if (-not (Get-CmmTarget $m)) { Write-Warn2 ("{0}: no MonitorKey, Serial or Id in config.ini, skipping." -f $m.Name); continue }
+    if (-not (Get-CmmTarget $m)) { Write-Warn2 ("{0}: no MonitorKey or Serial in config.ini, skipping." -f $m.Name); continue }
 
     $target = Get-CmmTarget $m
     Set-MonitorVcp -Exe $exe -MonitorId $target -Code $script:VCP.Brightness -Value $vals.Brightness -Force:$Force
@@ -141,7 +146,7 @@ if (-not $ExternalOnly -and -not $NoSoft) {
     foreach ($m in $plan) {
         if ($Only -and ($Only -notcontains $m.Name)) { continue }
 
-        $dev = Resolve-DisplayDevice -Key $m.Key -FallbackId $m.Id
+        $dev = Resolve-MonitorDevice $m
         if (-not $dev) { continue }
 
         if ($hasSoft -and $ini[$softSection].Contains($m.Name)) {

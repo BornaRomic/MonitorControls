@@ -37,6 +37,7 @@ param(
 
 $ErrorActionPreference = 'Stop'
 . (Join-Path $PSScriptRoot 'lib\Common.ps1')
+. (Join-Path $PSScriptRoot 'lib\Display.ps1')
 
 $ini  = Read-IniFile (Get-ConfigPath)
 $plan = Get-MonitorPlan $ini
@@ -47,7 +48,8 @@ if (-not $Target -and -not $Toggle) {
     Write-Head 'Current inputs'
     foreach ($m in $plan) {
         if ($m.Type -eq 'Internal') { continue }
-        $v = Get-MonitorVcp -Exe $exe -MonitorId (Get-CmmTarget $m) -Code $script:VCP.InputSource
+        if (-not (Test-MonitorAttached $m)) { Write-Info ("  {0,-8} not connected" -f $m.Name); continue }
+        $v = Get-InputLow (Get-MonitorVcp -Exe $exe -MonitorId (Get-CmmTarget $m) -Code $script:VCP.InputSource)
         Write-Info ("  {0,-8} {1,4}  ({2})" -f $m.Name, $v, (Get-InputFriendlyName $v))
         Write-Info ("           configured: PC={0}  Laptop={1}" -f $m.InputPC, $m.InputLaptop)
     }
@@ -62,8 +64,9 @@ $done  = @()
 foreach ($m in $plan) {
     if ($m.Type -eq 'Internal') { continue }
     if ($Only -and ($Only -notcontains $m.Name)) { continue }
+    if (-not (Test-MonitorAttached $m)) { continue }
     $target = Get-CmmTarget $m
-    if (-not $target) { Write-Warn2 ("{0}: no MonitorKey, Serial or Id in config.ini, skipping." -f $m.Name); continue }
+    if (-not $target) { Write-Warn2 ("{0}: no MonitorKey or Serial in config.ini, skipping." -f $m.Name); continue }
 
     $pcVal  = $m.InputPC
     $lapVal = $m.InputLaptop
@@ -74,7 +77,7 @@ foreach ($m in $plan) {
             Write-Warn2 ("{0}: needs both InputPC and InputLaptop for -Toggle, skipping." -f $m.Name)
             continue
         }
-        $cur = Get-MonitorVcp -Exe $exe -MonitorId $target -Code $script:VCP.InputSource
+        $cur = Get-InputLow (Get-MonitorVcp -Exe $exe -MonitorId $target -Code $script:VCP.InputSource)
         $wanted = if ("$cur" -eq "$pcVal") { $lapVal } else { $pcVal }
     } else {
         $wanted = if ($Target -eq 'PC') { $pcVal } else { $lapVal }

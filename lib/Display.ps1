@@ -69,6 +69,10 @@ namespace MonitorControls
         public string MonitorName;
         public string MonitorDeviceId;
         public string MonitorKey;
+        // Serial from the panel's EDID (descriptor 0xFF), read out of the
+        // registry. Two identical monitors share MonitorKey - this is what
+        // tells them apart. Empty when the panel does not report one.
+        public string MonitorSerial;
         public bool   IsPrimary;
         public int    Width;
         public int    Height;
@@ -99,6 +103,38 @@ namespace MonitorControls
         private const int CDS_UPDATEREGISTRY         = 0x00000001;
         private const int DISPLAY_DEVICE_ATTACHED    = 0x00000001;
         private const int DISPLAY_DEVICE_PRIMARY     = 0x00000004;
+        private const uint EDD_GET_DEVICE_INTERFACE_NAME = 0x00000001;
+
+        // \\?\DISPLAY#DEL422D#5&1dc5c9f9&0&UID4612#{guid}  ->  the EDID's
+        // serial-number descriptor, or "" when there is none.
+        public static string ReadEdidSerial(string interfaceName)
+        {
+            if (string.IsNullOrEmpty(interfaceName)) return "";
+            string[] p = interfaceName.Split('#');
+            if (p.Length < 3) return "";
+            try
+            {
+                using (Microsoft.Win32.RegistryKey k = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(
+                    "SYSTEM\\CurrentControlSet\\Enum\\DISPLAY\\" + p[1] + "\\" + p[2] + "\\Device Parameters"))
+                {
+                    if (k == null) return "";
+                    byte[] e = k.GetValue("EDID") as byte[];
+                    if (e == null || e.Length < 128) return "";
+                    for (int o = 54; o <= 108; o += 18)
+                    {
+                        if (e[o] == 0 && e[o + 1] == 0 && e[o + 3] == 0xFF)
+                        {
+                            string t = System.Text.Encoding.ASCII.GetString(e, o + 5, 13);
+                            int nl = t.IndexOf('\n');
+                            if (nl >= 0) t = t.Substring(0, nl);
+                            return t.Trim();
+                        }
+                    }
+                }
+            }
+            catch { }
+            return "";
+        }
 
         private static DEVMODE NewDevMode()
         {
@@ -142,6 +178,15 @@ namespace MonitorControls
                     string[] bits = mon.DeviceID.Split('\\');
                     if (bits.Length > 1) info.MonitorKey = bits[1];
                 }
+
+                // Asked again for the device INTERFACE name, which carries the
+                // PnP instance (\\?\DISPLAY#DEL422D#5&1dc5...&UID4612#{guid}) -
+                // the way to this panel's EDID in the registry.
+                DISPLAY_DEVICE iface = new DISPLAY_DEVICE();
+                iface.cb = Marshal.SizeOf(typeof(DISPLAY_DEVICE));
+                info.MonitorSerial = "";
+                if (EnumDisplayDevices(dev.DeviceName, 0, ref iface, EDD_GET_DEVICE_INTERFACE_NAME))
+                    info.MonitorSerial = ReadEdidSerial(iface.DeviceID);
 
                 if (EnumDisplaySettings(dev.DeviceName, ENUM_CURRENT_SETTINGS, ref dm))
                 {
@@ -306,32 +351,45 @@ function ConvertTo-DisplayDeviceName {
 
 function Resolve-DisplayDevice {
     <#
-      Returns the current \\.\DISPLAYn for a monitor, given its stable key.
-      Falls back to a literal device name so old configs keep working.
+      Returns the current \\.\DISPLAYn for a monitor, or $null when it is not
+      attached. Key is the EDID hardware id (PHLC323); Serial, when set, must
+      match too - two identical panels share a Key and only the serial tells
+      them apart.
+
+      There is deliberately no fallback to a remembered \\.\DISPLAYn: those
+      are handed out again on every dock and boot, so a stale one points at
+      whichever screen inherited the number.
     #>
     param(
-        [string]$Key,          # EDID hardware id, e.g. PHLC323
-        [string]$FallbackId    # legacy Id= value, e.g. \\.\DISPLAY5\Monitor0
+        [string]$Key,
+        [string]$Serial
     )
+    if (-not $Key) { return $null }
 
-    if ($Key) {
-        $hit = Get-DisplayList | Where-Object { $_.MonitorKey -and $_.MonitorKey -eq $Key }
-        if (@($hit).Count -gt 1) {
-            # Two identical panels. Left-to-right desktop order is the only
-            # tie-break available, so take the leftmost deterministically.
-            $hit = @($hit | Sort-Object PositionX)[0]
-        }
-        if ($hit) { return (@($hit)[0]).DeviceName }
+    $hit = @(Get-DisplayList | Where-Object { $_.MonitorKey -and $_.MonitorKey -eq $Key })
+    if ($Serial) {
+        $hit = @($hit | Where-Object { $_.MonitorSerial -and $_.MonitorSerial -eq $Serial })
+    } elseif ($hit.Count -gt 1) {
+        # Two identical panels and no serial to tell them apart: take the
+        # leftmost, deterministically.
+        $hit = @($hit | Sort-Object PositionX)
     }
-
-    if ($FallbackId) {
-        $dev = ConvertTo-DisplayDeviceName $FallbackId
-        if ($dev) {
-            $known = Get-DisplayList | Where-Object { $_.DeviceName -eq $dev }
-            if ($known) { return $dev }
-        }
-    }
+    if ($hit.Count -gt 0) { return $hit[0].DeviceName }
     return $null
+}
+
+# The same, for a monitor from Get-MonitorPlan.
+function Resolve-MonitorDevice {
+    param($Monitor)
+    return (Resolve-DisplayDevice -Key $Monitor.Key -Serial $Monitor.Serial)
+}
+
+# Is this catalog monitor plugged in right now? A built-in panel with no key
+# predates keys in the config; it is the laptop's own screen, so assume yes.
+function Test-MonitorAttached {
+    param($Monitor)
+    if (-not $Monitor.Key) { return ($Monitor.Type -eq 'Internal') }
+    return [bool](Resolve-MonitorDevice $Monitor)
 }
 
 function Get-DisplayByKey {

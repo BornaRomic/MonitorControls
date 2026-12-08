@@ -22,14 +22,25 @@ global DD_STATE  := 324
 global DD_ID     := 328
 
 ; ---------------------------------------------------------------------------
-;  Every attached display, with the EDID hardware id that survives a reboot.
+;  Every attached display, with the identity that survives a reboot.
 ;
-;  \.\DISPLAYn is handed out by Windows at boot and moves - the same panel
-;  can be DISPLAY5 today and DISPLAY9 tomorrow. The adapter's child device
-;  carries MONITOR\PHLC323\{guid}\0001, and that "PHLC323" is burned into the
-;  panel, so it is what config.ini keys on.
+;  \.\DISPLAYn is handed out by Windows at boot and on every dock, and moves -
+;  the same panel can be DISPLAY5 today and DISPLAY9 tomorrow. The adapter's
+;  child device carries MONITOR\PHLC323\{guid}\0001, and that "PHLC323" is
+;  burned into the panel. Two identical monitors share it, though, so the
+;  EDID's serial number is read too (from the registry, via the device
+;  interface name, which names the PnP instance).
 ; ---------------------------------------------------------------------------
+global Displays := []         ; cached EnumDisplays(), see RefreshDisplays
+
 EnumDisplays() {
+    ; Desktop rectangles, by device name, for "which one is on the left".
+    rects := Map()
+    loop MonitorGetCount() {
+        MonitorGet(A_Index, &l, &t, &r, &b)
+        rects[MonitorGetName(A_Index)] := { x: l, y: t, w: r - l, h: b - t }
+    }
+
     out := []
     i := 0
     loop {
@@ -44,38 +55,70 @@ EnumDisplays() {
             continue
 
         device := StrGet(dd.Ptr + DD_NAME, 32, "UTF-16")
+        adapter := StrGet(dd.Ptr + DD_STRING, 128, "UTF-16")
 
         md := Buffer(DD_SIZE, 0)
         NumPut("UInt", DD_SIZE, md, 0)
-        key := "", panel := ""
+        key := "", panel := "", serial := "", edidName := ""
         if DllCall("user32\EnumDisplayDevicesW", "wstr", device, "uint", 0, "ptr", md, "uint", 0) {
             panel := StrGet(md.Ptr + DD_STRING, 128, "UTF-16")
             parts := StrSplit(StrGet(md.Ptr + DD_ID, 128, "UTF-16"), "\")
             if (parts.Length > 1)
                 key := parts[2]
         }
-        out.Push({ device: device, key: key, panel: panel, primary: (state & 4) != 0 })
+
+        ; Same call with EDD_GET_DEVICE_INTERFACE_NAME:
+        ; \?\DISPLAY#DEL422D#5&1dc5c9f9&0&UID4612#{guid}
+        NumPut("UInt", DD_SIZE, md, 0)
+        if DllCall("user32\EnumDisplayDevicesW", "wstr", device, "uint", 0, "ptr", md, "uint", 1) {
+            ip := StrSplit(StrGet(md.Ptr + DD_ID, 128, "UTF-16"), "#")
+            if (ip.Length >= 3) {
+                try {
+                    hex := RegRead("HKLM\SYSTEM\CurrentControlSet\Enum\DISPLAY\" ip[2] "\" ip[3] "\Device Parameters", "EDID")
+                    serial := EdidText(hex, 0xFF)
+                    edidName := EdidText(hex, 0xFC)
+                }
+            }
+        }
+
+        rc := rects.Has(device) ? rects[device] : { x: 0, y: 0, w: 0, h: 0 }
+        out.Push({ device: device, key: key, serial: serial
+                 , panel: edidName != "" ? edidName : panel
+                 , adapter: adapter
+                 , primary: (state & 4) != 0
+                 , x: rc.x, y: rc.y, w: rc.w, h: rc.h })
     }
     return out
 }
 
-; Stable key -> current \.\DISPLAYn. Falls back to the volatile Id= in
-; config.ini so a config written before keys existed still works.
-ResolveDisplayDevice(key, fallbackId := "") {
-    if (key != "") {
-        hits := []
-        for d in EnumDisplays()
-            if (d.key != "" && d.key = key)
-                hits.Push(d.device)
-        if (hits.Length)
-            return hits[1]
-    }
-    if (fallbackId != "" && RegExMatch(fallbackId, "(\\\.\DISPLAY\d+)", &m)) {
-        for d in EnumDisplays()
-            if (d.device = m[1])
-                return d.device
-    }
-    return ""
+; Re-read the attached displays. Called at start and on every display event -
+; not per lookup, because it reads the registry.
+RefreshDisplays() {
+    global Displays := EnumDisplays()
+}
+
+; Catalog entry (hardware id + optional serial) -> current \.\DISPLAYn, or ""
+; when it is not plugged in.
+;
+; There is deliberately no fallback to a remembered \.\DISPLAYn: after a dock
+; that number belongs to whichever screen inherited it, and dimming "the right
+; one" by number dimmed the wrong one.
+ResolveDisplayDevice(key, serial := "") {
+    if !Displays.Length
+        RefreshDisplays()
+    hits := []
+    for d in Displays
+        if MonitorMatches(key, serial, d.key, d.serial)
+            hits.Push(d)
+    if !hits.Length
+        return ""
+    ; Two identical panels and no serial to pick between them: the leftmost,
+    ; deterministically.
+    best := hits[1]
+    for d in hits
+        if (d.x < best.x)
+            best := d
+    return best.device
 }
 
 ; ---------------------------------------------------------------------------
@@ -131,9 +174,15 @@ ApplyGammaRamp(deviceName, ramp, verify := true) {
         return { applied: false, clamped: false }
 
     ok := DllCall("gdi32\SetDeviceGammaRamp", "ptr", hdc, "ptr", ramp, "int")
-    if (!ok || !verify) {
+    if !ok {
+        ; The DC is fine, so a FALSE here is Windows refusing the ramp - the
+        ; same clamp the read-back below catches when it returns TRUE instead.
         DllCall("gdi32\DeleteDC", "ptr", hdc)
-        return { applied: ok ? true : false, clamped: false }
+        return { applied: false, clamped: true }
+    }
+    if !verify {
+        DllCall("gdi32\DeleteDC", "ptr", hdc)
+        return { applied: true, clamped: false }
     }
 
     back := Buffer(768 * 2, 0)

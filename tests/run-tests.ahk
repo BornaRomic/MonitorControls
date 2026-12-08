@@ -87,5 +87,7 @@ p := ParsePresets("5:6500K, 11")
 Eq("ParsePresets count",        p.Length, 2)
 Eq("ParsePresets MCCS name",    p[2].label, "User 1")
 
+#Include tests-catalog.ahk
+
 FileAppend(Out . Format("{:d} passed, {:d} failed`n", Passed, Failed), "*")
 ExitApp(Failed)

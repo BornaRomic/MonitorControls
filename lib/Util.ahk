@@ -116,3 +116,101 @@ ArrayHas(arr, v) {
             return true
     return false
 }
+
+; ---------------------------------------------------------------------------
+;  The monitor catalog in config.ini
+;
+;  Text in, text out, so every comment in the file survives - the Windows INI
+;  API cannot rename a section or a key, and rewriting the file from parsed
+;  values would throw the comments away.
+; ---------------------------------------------------------------------------
+
+; Rename a catalog monitor everywhere config.ini mentions it: its
+; [Monitor.<name>] header, Names= and RotateTarget=, Ignore= aside, and its key
+; in every [Profile.*], [Soft.*] and [Preset.*] section.
+CfgRenameMonitor(text, old, new) {
+    out := []
+    sec := ""
+    for line in StrSplit(text, "`n") {
+        t := Trim(line, " `t`r")
+        if RegExMatch(t, "^\[(.+)\]$", &m) {
+            sec := m[1]
+            if (sec = "Monitor." old)
+                line := RegExReplace(line, "i)\[Monitor\.\Q" old "\E\]", "[Monitor." new "]")
+        } else if ((sec = "Monitors" && RegExMatch(t, "i)^Names\s*="))
+                || (sec = "Options"  && RegExMatch(t, "i)^RotateTarget\s*="))) {
+            line := CfgListReplace(line, old, new)
+        } else if (RegExMatch(sec, "i)^(Profile|Soft|Preset)\.")
+                && RegExMatch(line, "i)^(\s*)\Q" old "\E(\s*=)", &k)) {
+            line := k[1] new SubStr(line, StrLen(k[1]) + StrLen(old) + 1)
+        }
+        out.Push(line)
+    }
+    return Join(out, "`n")
+}
+
+; In a "key=a, b,c" line, swap item old for new ("" drops it), keeping the
+; spacing and any trailing comment.
+CfgListReplace(line, old, new) {
+    eq := InStr(line, "=")
+    if !eq
+        return line
+    head := SubStr(line, 1, eq)
+    rest := SubStr(line, eq + 1)
+    cmt := ""
+    if RegExMatch(rest, "\s+;.*$", &c) {
+        cmt := c[0]
+        rest := SubStr(rest, 1, StrLen(rest) - StrLen(cmt))
+    }
+    cr := ""
+    if (SubStr(rest, -1) = "`r") {
+        cr := "`r"
+        rest := SubStr(rest, 1, -1)
+    }
+    items := []
+    for it in StrSplit(rest, ",") {
+        if (Trim(it) = old) {
+            if (new = "")
+                continue
+            it := StrReplace(it, Trim(it), new)
+        }
+        items.Push(it)
+    }
+    return head Join(items, ",") cmt cr
+}
+
+; Where a new screen sits, as the second half of its suggested name. Built-in
+; panels are left out of the ranking - "WorkRight" should mean the right-hand
+; external at work, even with the laptop open beside it.
+SuggestPosition(x, xs) {
+    lo := x, hi := x
+    for v in xs {
+        lo := Min(lo, v)
+        hi := Max(hi, v)
+    }
+    if (xs.Length <= 1)
+        return "Main"
+    if (x = lo)
+        return "Left"
+    if (x = hi)
+        return "Right"
+    return "Middle"
+}
+
+; "WorkLeft" -> "Work", "HomeRight2" -> "Home", "Laptop" -> "". The first half
+; of each catalog name, so "Add monitor" can offer the places already in use.
+NameLocation(name) {
+    if RegExMatch(name, "i)^(.+?)(Left|Right|Middle|Center|Centre|Main)\d*$", &m)
+        return m[1]
+    return ""
+}
+
+; A name not yet in the catalog: WorkLeft, else WorkLeft2, WorkLeft3...
+UniqueName(want, taken) {
+    if !ArrayHas(taken, want)
+        return want
+    n := 2
+    while ArrayHas(taken, want n)
+        n++
+    return want n
+}

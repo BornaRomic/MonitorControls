@@ -44,6 +44,7 @@ SetWorkingDir A_ScriptDir
 #Include Dimmer.ahk
 #Include Auto.ahk
 #Include Tuner.ahk
+#Include Catalog.ahk
 
 global CfgFile := ""
 global CMM := ""
@@ -54,6 +55,10 @@ global NudgeStep := 10
 global SwitchDelay := 250
 global RotateTarget := "Right"
 global CurProfile := ""
+; The level focus dim / idle dim come back at when toggled on - kept apart
+; from FocusDim / IdleAfter, which are 0 while the feature is off.
+global FocusDimSaved := 0.45
+global IdleAfterSaved := 300
 
 LoadConfig()
 DimInit()
@@ -61,6 +66,8 @@ BuildTray()
 BuildHotkeys()
 AutoStart()
 WatchDisplays()
+; A moment after start, ask about any screen the catalog does not know.
+SetTimer(CheckNewMonitors, -2500)
 
 ; The gamma ramps live in the graphics driver, not in this process - exiting
 ; without putting them back would leave the desktop dimmed with nothing left
@@ -116,19 +123,22 @@ LoadConfig() {
     Latitude  := FloatOr(Clean(IniRead(CfgFile, "Options", "Latitude", "")), 0.0)
     Longitude := FloatOr(Clean(IniRead(CfgFile, "Options", "Longitude", "")), 0.0)
     SchedParse(Clean(IniRead(CfgFile, "Options", "AutoProfile", "")))
-    SchedOn   := AutoSchedule.Length > 0
+    ; The tray toggles write an ...On= key, so what you switched off stays off
+    ; after a restart. Without one, the old rule: on when there is something
+    ; to do.
+    SchedOn   := AutoSchedule.Length > 0 && OptionOn("AutoProfileOn", true)
     SchedLast := -1
 
     ; --- focus dim ----------------------------------------------------------
-    FocusDim   := FloatOr(Clean(IniRead(CfgFile, "Options", "FocusDim", "0")), 0.0)
+    lvl := FloatOr(Clean(IniRead(CfgFile, "Options", "FocusDim", "0")), 0.0)
+    FocusDimSaved := (lvl > 0) ? Clamp(lvl, 0.05, 1.0) : 0.45
+    FocusDim   := OptionOn("FocusDimOn", lvl > 0) ? FocusDimSaved : 0.0
     FocusDelay := NumOr(Clean(IniRead(CfgFile, "Options", "FocusDimDelay", "600")), 600)
-    if (FocusDim > 0 && FocusDim < 0.05)
-        FocusDim := 0.05
-    if (FocusDim > 1)
-        FocusDim := 1.0
 
     ; --- idle dim -----------------------------------------------------------
-    IdleAfter := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimAfter", "0")), 0)
+    secs := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimAfter", "0")), 0)
+    IdleAfterSaved := (secs > 0) ? secs : 300
+    IdleAfter := OptionOn("IdleDimOn", secs > 0) ? IdleAfterSaved : 0
     IdleLevel := FloatOr(Clean(IniRead(CfgFile, "Options", "IdleDimLevel", "0.35")), 0.35)
     IdleFadeMs := NumOr(Clean(IniRead(CfgFile, "Options", "IdleDimFadeMs", "1500")), 1500)
     IdleLevel := Clamp(IdleLevel, 0.05, 1.0)
@@ -332,6 +342,7 @@ DisplaysChanged() {
 
     BuildTray()
     UpdateTrayTip()
+    CheckNewMonitors()
 }
 
 
@@ -397,11 +408,22 @@ MenuInput(which, *)  => SwitchInput(which)
 MenuPower(state, *)  => SetPower(state)
 MenuRotate(o, *)     => Rotate(o)
 
-; --- runtime toggles for the automatic behaviour ---------------------------
-; These do not write to config.ini: they are "not right now", not "not ever".
+; --- toggles for the automatic behaviour -----------------------------------
+; Saved to config.ini, so the tray, the Settings window and the next restart
+; all agree on what is switched on.
+OptionOn(key, default) {
+    v := Clean(IniRead(CfgFile, "Options", key, ""))
+    return (v = "") ? default : (v != "0")
+}
+
+SaveOption(key, value) {
+    try IniWrite(value, CfgFile, "Options", key)
+}
+
 ToggleSchedule() {
     global SchedOn := !SchedOn
     global SchedLast := -1
+    SaveOption("AutoProfileOn", SchedOn ? 1 : 0)
     AutoStart()
     if SchedOn
         SchedCheck()
@@ -409,36 +431,39 @@ ToggleSchedule() {
     Flash("Auto profile by time: " (SchedOn ? "on" : "off"))
 }
 
-global FocusDimSaved := 0.45
 ToggleFocusDim() {
+    SetFocusDim(FocusDim <= 0)
+    Flash((FocusDim > 0) ? Format("Unfocused screens dim to {:d}%", Round(FocusDim * 100))
+                         : "Unfocused screens: no longer dimmed")
+}
+
+SetFocusDim(on, level := "") {
     global FocusDimSaved
-    if (FocusDim > 0) {
-        FocusDimSaved := FocusDim
-        FocusSetEnabled(0)
-        Flash("Unfocused screens: no longer dimmed")
-    } else {
-        FocusSetEnabled(FocusDimSaved)
-        Flash(Format("Unfocused screens dim to {:d}%", Round(FocusDimSaved * 100)))
-    }
+    if (level != "")
+        FocusDimSaved := Clamp(level, 0.05, 1.0)
+    SaveOption("FocusDimOn", on ? 1 : 0)
+    SaveOption("FocusDim", Format("{:.2f}", FocusDimSaved))
+    FocusSetEnabled(on ? FocusDimSaved : 0)
     BuildTray()
 }
 
-global IdleAfterSaved := 300
 ToggleIdleDim() {
+    SetIdleDim(IdleAfter <= 0)
+    Flash((IdleAfter > 0) ? ("Idle dim: after " IdleAfter " s") : "Idle dim: off")
+}
+
+SetIdleDim(on, secs := "") {
     global IdleAfter, IdleAfterSaved, IdleIsDim
-    if (IdleAfter > 0) {
-        IdleAfterSaved := IdleAfter
-        IdleAfter := 0
-        if IdleIsDim {
-            IdleIsDim := false
-            for i, d in Dim
-                DimSetIdle(i, 1.0)
-            DimCommit(250)
-        }
-        Flash("Idle dim: off")
-    } else {
-        IdleAfter := IdleAfterSaved
-        Flash("Idle dim: after " IdleAfter " s")
+    if (secs != "" && secs > 0)
+        IdleAfterSaved := Integer(secs)
+    SaveOption("IdleDimOn", on ? 1 : 0)
+    SaveOption("IdleDimAfter", IdleAfterSaved)
+    IdleAfter := on ? IdleAfterSaved : 0
+    if (!on && IdleIsDim) {
+        IdleIsDim := false
+        for i, d in Dim
+            DimSetIdle(i, 1.0)
+        DimCommit(250)
     }
     AutoStart()
     BuildTray()

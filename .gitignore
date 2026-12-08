@@ -8,3 +8,12 @@
 
 # Backup written by the tuner before it edits config.ini
 *.bak
+
+# Per-machine: real monitor serials, tool paths, your own profiles. The shape
+# lives in config.example.ini.
+config.ini
+config.*.ini
+!config.example.ini
+
+# Raw ControlMyMonitor reports from detection - per machine, per monitor.
+detected/

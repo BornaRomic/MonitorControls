@@ -242,7 +242,9 @@ TunerBuild() {
     g.Add("Button", "x+8 yp w86 h23", "Revert").OnEvent("Click", (*) => TunerRevert())
     g.Add("Button", "x+6 yp w96 h23", "Read screens").OnEvent("Click", (*) => TunerReadLive())
 
-    TunerHint := g.Add("Text", "xm y+8 w" W " h30 cGray", "")
+    ; Three lines: where the edits go, what "(saved n)" means, and which
+    ; plugged-in screens this profile does not cover yet.
+    TunerHint := g.Add("Text", "xm y+8 w" W " h46 cGray", "")
     TunerSetHint()
 
     ; --- one block per attached monitor ------------------------------------

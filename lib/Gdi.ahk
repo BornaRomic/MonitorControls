@@ -35,10 +35,16 @@ global Displays := []         ; cached EnumDisplays(), see RefreshDisplays
 
 EnumDisplays() {
     ; Desktop rectangles, by device name, for "which one is on the left".
+    ; The count can go stale mid-loop while monitors are still coming up (boot,
+    ; dock, resume): MonitorGetCount says 3, then index 3 is gone. Stop there -
+    ; the WM_DISPLAYCHANGE that follows re-enumerates with the settled set.
     rects := Map()
     loop MonitorGetCount() {
-        MonitorGet(A_Index, &l, &t, &r, &b)
-        rects[MonitorGetName(A_Index)] := { x: l, y: t, w: r - l, h: b - t }
+        try {
+            MonitorGet(A_Index, &l, &t, &r, &b)
+            rects[MonitorGetName(A_Index)] := { x: l, y: t, w: r - l, h: b - t }
+        } catch
+            break
     }
 
     out := []
@@ -227,10 +233,15 @@ ReadGammaLevel(deviceName) {
 ;  so "which screen is the active window on" needs no extra P/Invoke.
 ; ---------------------------------------------------------------------------
 MonitorDeviceAt(x, y) {
+    ; Same stale-count race as EnumDisplays: a monitor dropping mid-loop means
+    ; "no screen here" for now, not an error dialog.
     loop MonitorGetCount() {
-        MonitorGet(A_Index, &l, &t, &r, &b)
-        if (x >= l && x < r && y >= t && y < b)
-            return MonitorGetName(A_Index)
+        try {
+            MonitorGet(A_Index, &l, &t, &r, &b)
+            if (x >= l && x < r && y >= t && y < b)
+                return MonitorGetName(A_Index)
+        } catch
+            break
     }
     return ""
 }

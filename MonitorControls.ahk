@@ -64,6 +64,12 @@ global FirstRun := false
 
 LoadConfig()
 DimInit()
+; Repaint every ramp now rather than trusting DimNewEntry's "all at 1.0".
+; A ramp from the last session can still be on screen - Fast Startup brings
+; the display driver back from hibernation, and a shutdown can kill the
+; script before OnQuit runs - and nothing else would ever clear it: the
+; tray would say focus dim is off over a screen that is visibly dimmed.
+DimCommit(0, true)
 BuildTray()
 BuildHotkeys()
 AutoStart()
@@ -253,6 +259,13 @@ RotateTargetNow() {
 ReloadConfigLive() {
     LoadConfig()
     DimRebuild(false)
+    ; LoadConfig may have changed FocusDim under screens that are already
+    ; dimmed. Off: lift it now, or the menu shows unticked over dim screens.
+    ; On: forget the focused screen so FocusCheck applies the new level.
+    if (FocusDim <= 0)
+        FocusApply("")
+    else
+        global FocusDev := ""
     BuildTray()
     BuildHotkeys()
     AutoStart()
